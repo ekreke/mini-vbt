@@ -1,0 +1,1015 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "minivbt/v1/common.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "TrainingService",
+      "description": "TrainingService manages active VBT/ROM training sessions and real-time telemetry."
+    },
+    {
+      "name": "ReportService",
+      "description": "ReportService exports session reports and queries historical training data."
+    },
+    {
+      "name": "SystemService",
+      "description": "SystemService provides hardware status, calibration, and device diagnostics."
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "summary": "Health returns the service liveness status.",
+        "operationId": "SystemService_Health",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1HealthResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "tags": [
+          "SystemService"
+        ]
+      }
+    },
+    "/v1/history": {
+      "get": {
+        "summary": "QueryHistory retrieves historical set summaries filtered by exercise and time window.",
+        "operationId": "ReportService_QueryHistory",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1QueryHistoryResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "exercise",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "EXERCISE_TYPE_UNSPECIFIED",
+              "EXERCISE_TYPE_SQUAT",
+              "EXERCISE_TYPE_BENCH_PRESS",
+              "EXERCISE_TYPE_DEADLIFT",
+              "EXERCISE_TYPE_OVERHEAD_PRESS",
+              "EXERCISE_TYPE_CUSTOM"
+            ],
+            "default": "EXERCISE_TYPE_UNSPECIFIED"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "sinceUnixSec",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "int64"
+          }
+        ],
+        "tags": [
+          "ReportService"
+        ]
+      }
+    },
+    "/v1/reports/{sessionId}": {
+      "get": {
+        "summary": "ExportSessionReport returns the full structured and Markdown report for a session.",
+        "operationId": "ReportService_ExportSessionReport",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1ExportSessionReportResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "includeMarkdown",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "ReportService"
+        ]
+      }
+    },
+    "/v1/system/calibrate": {
+      "post": {
+        "summary": "StartCalibration runs plate-based pixel-to-meter scaling and IMU static gravity tilt calibration.",
+        "operationId": "SystemService_StartCalibration",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1StartCalibrationResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1StartCalibrationRequest"
+            }
+          }
+        ],
+        "tags": [
+          "SystemService"
+        ]
+      }
+    },
+    "/v1/system/status": {
+      "get": {
+        "summary": "GetSystemStatus returns hardware driver mode, FPS, memory usage, busy lock, and tilt status.",
+        "operationId": "SystemService_GetSystemStatus",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1GetSystemStatusResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "tags": [
+          "SystemService"
+        ]
+      }
+    },
+    "/v1/training/config": {
+      "post": {
+        "summary": "SetConfig updates the active training set configuration.",
+        "operationId": "TrainingService_SetConfig",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1SetConfigResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1SetConfigRequest"
+            }
+          }
+        ],
+        "tags": [
+          "TrainingService"
+        ]
+      }
+    },
+    "/v1/training/live": {
+      "get": {
+        "summary": "GetLiveStatus returns the latest live telemetry snapshot.",
+        "operationId": "TrainingService_GetLiveStatus",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1GetLiveStatusResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "TrainingService"
+        ]
+      }
+    },
+    "/v1/training/live:stream": {
+      "get": {
+        "summary": "StreamLiveTelemetry streams real-time VBT and ROM telemetry to frontend dashboards.",
+        "operationId": "TrainingService_StreamLiveTelemetry",
+        "responses": {
+          "200": {
+            "description": "A successful response.(streaming responses)",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "result": {
+                  "$ref": "#/definitions/v1StreamLiveTelemetryResponse"
+                },
+                "error": {
+                  "$ref": "#/definitions/rpcStatus"
+                }
+              },
+              "title": "Stream result of v1StreamLiveTelemetryResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "maxHz",
+            "description": "Target push rate in Hz (default 30 Hz for web dashboards).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "TrainingService"
+        ]
+      }
+    },
+    "/v1/training/recovery-advice": {
+      "get": {
+        "summary": "GetRecoveryAdvice returns inter-set recovery recommendations.",
+        "operationId": "TrainingService_GetRecoveryAdvice",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1GetRecoveryAdviceResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "currentHrBpm",
+            "description": "Optional current heart rate in BPM (e.g. from Fitbit Air extension).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "TrainingService"
+        ]
+      }
+    },
+    "/v1/training/sets:start": {
+      "post": {
+        "summary": "StartSet begins recording a new training set.",
+        "operationId": "TrainingService_StartSet",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1StartSetResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1StartSetRequest"
+            }
+          }
+        ],
+        "tags": [
+          "TrainingService"
+        ]
+      }
+    },
+    "/v1/training/sets:stop": {
+      "post": {
+        "summary": "StopSet finishes the active training set and returns its summary.",
+        "operationId": "TrainingService_StopSet",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1StopSetResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1StopSetRequest"
+            }
+          }
+        ],
+        "tags": [
+          "TrainingService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "protobufAny": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "rpcStatus": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/protobufAny"
+          }
+        }
+      }
+    },
+    "v1CameraTiltStatus": {
+      "type": "object",
+      "properties": {
+        "pitchDeg": {
+          "type": "number",
+          "format": "double",
+          "description": "Elevation/depression pitch angle in degrees."
+        },
+        "rollDeg": {
+          "type": "number",
+          "format": "double",
+          "description": "Lateral roll angle in degrees."
+        },
+        "gravityCalibrated": {
+          "type": "boolean",
+          "description": "Whether resting gravity tilt calibration is active."
+        },
+        "calibratedAtNs": {
+          "type": "string",
+          "format": "int64",
+          "description": "Monotonic timestamp in nanoseconds when tilt was calibrated."
+        }
+      },
+      "description": "CameraTiltStatus reports static camera pitch/roll estimated from resting IMU gravity."
+    },
+    "v1ExerciseType": {
+      "type": "string",
+      "enum": [
+        "EXERCISE_TYPE_UNSPECIFIED",
+        "EXERCISE_TYPE_SQUAT",
+        "EXERCISE_TYPE_BENCH_PRESS",
+        "EXERCISE_TYPE_DEADLIFT",
+        "EXERCISE_TYPE_OVERHEAD_PRESS",
+        "EXERCISE_TYPE_CUSTOM"
+      ],
+      "default": "EXERCISE_TYPE_UNSPECIFIED",
+      "description": "ExerciseType identifies the resistance exercise being tracked."
+    },
+    "v1ExportSessionReportResponse": {
+      "type": "object",
+      "properties": {
+        "report": {
+          "$ref": "#/definitions/v1SessionReport"
+        }
+      }
+    },
+    "v1GetLiveStatusResponse": {
+      "type": "object",
+      "properties": {
+        "telemetry": {
+          "$ref": "#/definitions/v1LiveTelemetry"
+        }
+      }
+    },
+    "v1GetRecoveryAdviceResponse": {
+      "type": "object",
+      "properties": {
+        "recommendedRestSeconds": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "readyForNextSet": {
+          "type": "boolean"
+        },
+        "adviceText": {
+          "type": "string"
+        }
+      }
+    },
+    "v1GetSystemStatusResponse": {
+      "type": "object",
+      "properties": {
+        "halMode": {
+          "type": "string"
+        },
+        "cameraFps": {
+          "type": "number",
+          "format": "double"
+        },
+        "residentMemoryBytes": {
+          "type": "string",
+          "format": "uint64"
+        },
+        "busyLockHeld": {
+          "type": "boolean"
+        },
+        "tiltStatus": {
+          "$ref": "#/definitions/v1CameraTiltStatus"
+        },
+        "uptimeNs": {
+          "type": "string",
+          "format": "int64"
+        }
+      }
+    },
+    "v1HealthResponse": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "Service health status (e.g. \"ok\")."
+        },
+        "version": {
+          "type": "string",
+          "description": "Service build version."
+        },
+        "timestampNs": {
+          "type": "string",
+          "format": "int64",
+          "description": "Monotonic timestamp in nanoseconds."
+        }
+      }
+    },
+    "v1LiveTelemetry": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "setIndex": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "setActive": {
+          "type": "boolean"
+        },
+        "phase": {
+          "$ref": "#/definitions/v1RepPhase"
+        },
+        "completedReps": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "instantVelocityMps": {
+          "type": "number",
+          "format": "double"
+        },
+        "latestMeanVelocityMps": {
+          "type": "number",
+          "format": "double"
+        },
+        "velocityLossPct": {
+          "type": "number",
+          "format": "double"
+        },
+        "stopRecommended": {
+          "type": "boolean"
+        },
+        "barbellPosition": {
+          "$ref": "#/definitions/v1Vec3"
+        },
+        "latestRom": {
+          "$ref": "#/definitions/v1ROMMeasurement"
+        },
+        "cameraFps": {
+          "type": "number",
+          "format": "double"
+        },
+        "timestampNs": {
+          "type": "string",
+          "format": "int64"
+        }
+      },
+      "description": "LiveTelemetry represents a real-time frame snapshot pushed to frontend dashboards."
+    },
+    "v1PeriodComparison": {
+      "type": "object",
+      "properties": {
+        "baselineLabel": {
+          "type": "string"
+        },
+        "effectiveVolumeDeltaPct": {
+          "type": "number",
+          "format": "double"
+        },
+        "meanVelocityDeltaMps": {
+          "type": "number",
+          "format": "double"
+        },
+        "vlCompliantSetsDelta": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "description": "PeriodComparison compares the current session against a previous period (e.g. last week)."
+    },
+    "v1QueryHistoryResponse": {
+      "type": "object",
+      "properties": {
+        "sets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1SetSummary"
+          }
+        }
+      }
+    },
+    "v1ROMMeasurement": {
+      "type": "object",
+      "properties": {
+        "leftHipDeg": {
+          "type": "number",
+          "format": "double"
+        },
+        "rightHipDeg": {
+          "type": "number",
+          "format": "double"
+        },
+        "leftKneeDeg": {
+          "type": "number",
+          "format": "double"
+        },
+        "rightKneeDeg": {
+          "type": "number",
+          "format": "double"
+        },
+        "leftAnkleDeg": {
+          "type": "number",
+          "format": "double"
+        },
+        "rightAnkleDeg": {
+          "type": "number",
+          "format": "double"
+        },
+        "leftShoulderDeg": {
+          "type": "number",
+          "format": "double"
+        },
+        "rightShoulderDeg": {
+          "type": "number",
+          "format": "double"
+        },
+        "squatDepthM": {
+          "type": "number",
+          "format": "double",
+          "description": "Squat depth indicator (hip height relative to knee height in meters; negative means below parallel)."
+        },
+        "symmetryScore": {
+          "type": "number",
+          "format": "double",
+          "description": "Left-right symmetry score in [0, 100]."
+        },
+        "timestampNs": {
+          "type": "string",
+          "format": "int64"
+        }
+      },
+      "description": "ROMMeasurement stores joint angle metrics extracted from COCO17 pose estimation."
+    },
+    "v1RepMetrics": {
+      "type": "object",
+      "properties": {
+        "repIndex": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "meanVelocityMps": {
+          "type": "number",
+          "format": "double",
+          "description": "Mean concentric velocity along +Z (m/s)."
+        },
+        "peakVelocityMps": {
+          "type": "number",
+          "format": "double",
+          "description": "Peak concentric velocity along +Z (m/s)."
+        },
+        "meanPowerW": {
+          "type": "number",
+          "format": "double",
+          "description": "Mean concentric power (W)."
+        },
+        "peakPowerW": {
+          "type": "number",
+          "format": "double",
+          "description": "Peak concentric power (W)."
+        },
+        "romM": {
+          "type": "number",
+          "format": "double",
+          "description": "Vertical range of motion along +Z (m)."
+        },
+        "concentricDurationNs": {
+          "type": "string",
+          "format": "int64",
+          "description": "Concentric phase duration in nanoseconds."
+        },
+        "eccentricDurationNs": {
+          "type": "string",
+          "format": "int64",
+          "description": "Eccentric phase duration in nanoseconds."
+        },
+        "velocityLossPct": {
+          "type": "number",
+          "format": "double",
+          "description": "Velocity loss percentage relative to the fastest rep in the set."
+        },
+        "barPath": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1Vec3"
+          },
+          "description": "Downsampled barbell trajectory in world coordinates (+Z up)."
+        },
+        "completedAtNs": {
+          "type": "string",
+          "format": "int64",
+          "description": "Monotonic completion timestamp in nanoseconds."
+        }
+      },
+      "description": "RepMetrics stores kinematics metrics for a single completed repetition."
+    },
+    "v1RepPhase": {
+      "type": "string",
+      "enum": [
+        "REP_PHASE_UNSPECIFIED",
+        "REP_PHASE_IDLE",
+        "REP_PHASE_ECCENTRIC",
+        "REP_PHASE_CONCENTRIC",
+        "REP_PHASE_LOCKOUT"
+      ],
+      "default": "REP_PHASE_UNSPECIFIED",
+      "description": "RepPhase represents the current phase of a barbell repetition."
+    },
+    "v1SessionReport": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "startedAtNs": {
+          "type": "string",
+          "format": "int64"
+        },
+        "endedAtNs": {
+          "type": "string",
+          "format": "int64"
+        },
+        "sets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1SetSummary"
+          }
+        },
+        "romRecords": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1ROMMeasurement"
+          }
+        },
+        "comparison": {
+          "$ref": "#/definitions/v1PeriodComparison"
+        },
+        "recoveryAdvice": {
+          "type": "string"
+        },
+        "markdownSummary": {
+          "type": "string"
+        }
+      },
+      "description": "SessionReport is the full post-session report returned to clients and O5 Harness."
+    },
+    "v1SetConfigRequest": {
+      "type": "object",
+      "properties": {
+        "config": {
+          "$ref": "#/definitions/v1TrainingSetConfig"
+        }
+      }
+    },
+    "v1SetConfigResponse": {
+      "type": "object",
+      "properties": {
+        "config": {
+          "$ref": "#/definitions/v1TrainingSetConfig"
+        }
+      }
+    },
+    "v1SetSummary": {
+      "type": "object",
+      "properties": {
+        "setIndex": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "exercise": {
+          "$ref": "#/definitions/v1ExerciseType"
+        },
+        "loadKg": {
+          "type": "number",
+          "format": "double"
+        },
+        "effectiveReps": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "meanVelocityMps": {
+          "type": "number",
+          "format": "double"
+        },
+        "peakVelocityMps": {
+          "type": "number",
+          "format": "double"
+        },
+        "velocityLossPct": {
+          "type": "number",
+          "format": "double"
+        },
+        "vlTargetMet": {
+          "type": "boolean"
+        },
+        "reps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1RepMetrics"
+          }
+        },
+        "startedAtNs": {
+          "type": "string",
+          "format": "int64"
+        },
+        "endedAtNs": {
+          "type": "string",
+          "format": "int64"
+        }
+      },
+      "description": "SetSummary summarizes a completed training set."
+    },
+    "v1StartCalibrationRequest": {
+      "type": "object",
+      "properties": {
+        "plateDiameterM": {
+          "type": "number",
+          "format": "double",
+          "description": "Known standard plate diameter in meters (default 0.450 m)."
+        },
+        "imuSampleCount": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Number of resting IMU samples to average for gravity tilt calibration (default 30)."
+        }
+      }
+    },
+    "v1StartCalibrationResponse": {
+      "type": "object",
+      "properties": {
+        "pixelsPerMeter": {
+          "type": "number",
+          "format": "double"
+        },
+        "tiltStatus": {
+          "$ref": "#/definitions/v1CameraTiltStatus"
+        }
+      }
+    },
+    "v1StartSetRequest": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "config": {
+          "$ref": "#/definitions/v1TrainingSetConfig"
+        }
+      }
+    },
+    "v1StartSetResponse": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "setIndex": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "startedAtNs": {
+          "type": "string",
+          "format": "int64"
+        }
+      }
+    },
+    "v1StopSetRequest": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      }
+    },
+    "v1StopSetResponse": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "$ref": "#/definitions/v1SetSummary"
+        }
+      }
+    },
+    "v1StreamLiveTelemetryResponse": {
+      "type": "object",
+      "properties": {
+        "telemetry": {
+          "$ref": "#/definitions/v1LiveTelemetry"
+        }
+      }
+    },
+    "v1TrainingSetConfig": {
+      "type": "object",
+      "properties": {
+        "exercise": {
+          "$ref": "#/definitions/v1ExerciseType"
+        },
+        "customExerciseName": {
+          "type": "string"
+        },
+        "loadKg": {
+          "type": "number",
+          "format": "double",
+          "description": "External load in kilograms (kg)."
+        },
+        "plateDiameterM": {
+          "type": "number",
+          "format": "double",
+          "description": "Standard plate diameter in meters (default 0.450 m)."
+        },
+        "targetMinVelocityMps": {
+          "type": "number",
+          "format": "double",
+          "description": "Target mean concentric velocity lower bound in m/s."
+        },
+        "targetMaxVelocityMps": {
+          "type": "number",
+          "format": "double",
+          "description": "Target mean concentric velocity upper bound in m/s."
+        },
+        "velocityLossThresholdPct": {
+          "type": "number",
+          "format": "double",
+          "description": "Velocity loss stop threshold in percentage (e.g. 20.0 means 20%)."
+        },
+        "enableRom": {
+          "type": "boolean",
+          "description": "Enables joint range-of-motion (ROM) assessment alongside VBT."
+        }
+      },
+      "description": "TrainingSetConfig configures parameters for a training set."
+    },
+    "v1Vec3": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number",
+          "format": "double"
+        },
+        "y": {
+          "type": "number",
+          "format": "double"
+        },
+        "z": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "description": "Vec3 represents a 3D vector in the world coordinate system (+Z vertically up).\nUnits depend on context: meters (m), meters/second (m/s), or meters/second^2 (m/s^2)."
+    }
+  }
+}

@@ -1,0 +1,156 @@
+syntax = "proto3";
+
+package minivbt.v1;
+
+option go_package = "github.com/ekreke/mini-vbt/gen/go/minivbt/v1;minivbtv1";
+
+// Vec3 represents a 3D vector in the world coordinate system (+Z vertically up).
+// Units depend on context: meters (m), meters/second (m/s), or meters/second^2 (m/s^2).
+message Vec3 {
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}
+
+// ExerciseType identifies the resistance exercise being tracked.
+enum ExerciseType {
+  EXERCISE_TYPE_UNSPECIFIED = 0;
+  EXERCISE_TYPE_SQUAT = 1;
+  EXERCISE_TYPE_BENCH_PRESS = 2;
+  EXERCISE_TYPE_DEADLIFT = 3;
+  EXERCISE_TYPE_OVERHEAD_PRESS = 4;
+  EXERCISE_TYPE_CUSTOM = 5;
+}
+
+// RepPhase represents the current phase of a barbell repetition.
+enum RepPhase {
+  REP_PHASE_UNSPECIFIED = 0;
+  REP_PHASE_IDLE = 1;
+  REP_PHASE_ECCENTRIC = 2;
+  REP_PHASE_CONCENTRIC = 3;
+  REP_PHASE_LOCKOUT = 4;
+}
+
+// TrainingSetConfig configures parameters for a training set.
+message TrainingSetConfig {
+  ExerciseType exercise = 1;
+  string custom_exercise_name = 2;
+  // External load in kilograms (kg).
+  double load_kg = 3;
+  // Standard plate diameter in meters (default 0.450 m).
+  double plate_diameter_m = 4;
+  // Target mean concentric velocity lower bound in m/s.
+  double target_min_velocity_mps = 5;
+  // Target mean concentric velocity upper bound in m/s.
+  double target_max_velocity_mps = 6;
+  // Velocity loss stop threshold in percentage (e.g. 20.0 means 20%).
+  double velocity_loss_threshold_pct = 7;
+  // Enables joint range-of-motion (ROM) assessment alongside VBT.
+  bool enable_rom = 8;
+}
+
+// CameraTiltStatus reports static camera pitch/roll estimated from resting IMU gravity.
+message CameraTiltStatus {
+  // Elevation/depression pitch angle in degrees.
+  double pitch_deg = 1;
+  // Lateral roll angle in degrees.
+  double roll_deg = 2;
+  // Whether resting gravity tilt calibration is active.
+  bool gravity_calibrated = 3;
+  // Monotonic timestamp in nanoseconds when tilt was calibrated.
+  int64 calibrated_at_ns = 4;
+}
+
+// RepMetrics stores kinematics metrics for a single completed repetition.
+message RepMetrics {
+  int32 rep_index = 1;
+  // Mean concentric velocity along +Z (m/s).
+  double mean_velocity_mps = 2;
+  // Peak concentric velocity along +Z (m/s).
+  double peak_velocity_mps = 3;
+  // Mean concentric power (W).
+  double mean_power_w = 4;
+  // Peak concentric power (W).
+  double peak_power_w = 5;
+  // Vertical range of motion along +Z (m).
+  double rom_m = 6;
+  // Concentric phase duration in nanoseconds.
+  int64 concentric_duration_ns = 7;
+  // Eccentric phase duration in nanoseconds.
+  int64 eccentric_duration_ns = 8;
+  // Velocity loss percentage relative to the fastest rep in the set.
+  double velocity_loss_pct = 9;
+  // Downsampled barbell trajectory in world coordinates (+Z up).
+  repeated Vec3 bar_path = 10;
+  // Monotonic completion timestamp in nanoseconds.
+  int64 completed_at_ns = 11;
+}
+
+// ROMMeasurement stores joint angle metrics extracted from COCO17 pose estimation.
+message ROMMeasurement {
+  double left_hip_deg = 1;
+  double right_hip_deg = 2;
+  double left_knee_deg = 3;
+  double right_knee_deg = 4;
+  double left_ankle_deg = 5;
+  double right_ankle_deg = 6;
+  double left_shoulder_deg = 7;
+  double right_shoulder_deg = 8;
+  // Squat depth indicator (hip height relative to knee height in meters; negative means below parallel).
+  double squat_depth_m = 9;
+  // Left-right symmetry score in [0, 100].
+  double symmetry_score = 10;
+  int64 timestamp_ns = 11;
+}
+
+// LiveTelemetry represents a real-time frame snapshot pushed to frontend dashboards.
+message LiveTelemetry {
+  string session_id = 1;
+  int32 set_index = 2;
+  bool set_active = 3;
+  RepPhase phase = 4;
+  int32 completed_reps = 5;
+  double instant_velocity_mps = 6;
+  double latest_mean_velocity_mps = 7;
+  double velocity_loss_pct = 8;
+  bool stop_recommended = 9;
+  Vec3 barbell_position = 10;
+  ROMMeasurement latest_rom = 11;
+  double camera_fps = 12;
+  int64 timestamp_ns = 13;
+}
+
+// SetSummary summarizes a completed training set.
+message SetSummary {
+  int32 set_index = 1;
+  ExerciseType exercise = 2;
+  double load_kg = 3;
+  int32 effective_reps = 4;
+  double mean_velocity_mps = 5;
+  double peak_velocity_mps = 6;
+  double velocity_loss_pct = 7;
+  bool vl_target_met = 8;
+  repeated RepMetrics reps = 9;
+  int64 started_at_ns = 10;
+  int64 ended_at_ns = 11;
+}
+
+// PeriodComparison compares the current session against a previous period (e.g. last week).
+message PeriodComparison {
+  string baseline_label = 1;
+  double effective_volume_delta_pct = 2;
+  double mean_velocity_delta_mps = 3;
+  int32 vl_compliant_sets_delta = 4;
+}
+
+// SessionReport is the full post-session report returned to clients and O5 Harness.
+message SessionReport {
+  string session_id = 1;
+  int64 started_at_ns = 2;
+  int64 ended_at_ns = 3;
+  repeated SetSummary sets = 4;
+  repeated ROMMeasurement rom_records = 5;
+  PeriodComparison comparison = 6;
+  string recovery_advice = 7;
+  string markdown_summary = 8;
+}

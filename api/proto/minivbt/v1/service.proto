@@ -1,0 +1,208 @@
+syntax = "proto3";
+
+package minivbt.v1;
+
+import "google/api/annotations.proto";
+import "minivbt/v1/common.proto";
+
+option go_package = "github.com/ekreke/mini-vbt/gen/go/minivbt/v1;minivbtv1";
+
+// TrainingService manages active VBT/ROM training sessions and real-time telemetry.
+service TrainingService {
+  // SetConfig updates the active training set configuration.
+  rpc SetConfig(SetConfigRequest) returns (SetConfigResponse) {
+    option (google.api.http) = {
+      post: "/v1/training/config"
+      body: "*"
+    };
+  }
+
+  // StartSet begins recording a new training set.
+  rpc StartSet(StartSetRequest) returns (StartSetResponse) {
+    option (google.api.http) = {
+      post: "/v1/training/sets:start"
+      body: "*"
+    };
+  }
+
+  // StopSet finishes the active training set and returns its summary.
+  rpc StopSet(StopSetRequest) returns (StopSetResponse) {
+    option (google.api.http) = {
+      post: "/v1/training/sets:stop"
+      body: "*"
+    };
+  }
+
+  // GetLiveStatus returns the latest live telemetry snapshot.
+  rpc GetLiveStatus(GetLiveStatusRequest) returns (GetLiveStatusResponse) {
+    option (google.api.http) = {
+      get: "/v1/training/live"
+    };
+  }
+
+  // StreamLiveTelemetry streams real-time VBT and ROM telemetry to frontend dashboards.
+  rpc StreamLiveTelemetry(StreamLiveTelemetryRequest) returns (stream StreamLiveTelemetryResponse) {
+    option (google.api.http) = {
+      get: "/v1/training/live:stream"
+    };
+  }
+
+  // GetRecoveryAdvice returns inter-set recovery recommendations.
+  rpc GetRecoveryAdvice(GetRecoveryAdviceRequest) returns (GetRecoveryAdviceResponse) {
+    option (google.api.http) = {
+      get: "/v1/training/recovery-advice"
+    };
+  }
+}
+
+// ReportService exports session reports and queries historical training data.
+service ReportService {
+  // ExportSessionReport returns the full structured and Markdown report for a session.
+  rpc ExportSessionReport(ExportSessionReportRequest) returns (ExportSessionReportResponse) {
+    option (google.api.http) = {
+      get: "/v1/reports/{session_id}"
+    };
+  }
+
+  // QueryHistory retrieves historical set summaries filtered by exercise and time window.
+  rpc QueryHistory(QueryHistoryRequest) returns (QueryHistoryResponse) {
+    option (google.api.http) = {
+      get: "/v1/history"
+    };
+  }
+}
+
+// SystemService provides hardware status, calibration, and device diagnostics.
+service SystemService {
+  // Health returns the service liveness status.
+  rpc Health(HealthRequest) returns (HealthResponse) {
+    option (google.api.http) = {
+      get: "/v1/health"
+    };
+  }
+
+  // GetSystemStatus returns hardware driver mode, FPS, memory usage, busy lock, and tilt status.
+  rpc GetSystemStatus(GetSystemStatusRequest) returns (GetSystemStatusResponse) {
+    option (google.api.http) = {
+      get: "/v1/system/status"
+    };
+  }
+
+  // StartCalibration runs plate-based pixel-to-meter scaling and IMU static gravity tilt calibration.
+  rpc StartCalibration(StartCalibrationRequest) returns (StartCalibrationResponse) {
+    option (google.api.http) = {
+      post: "/v1/system/calibrate"
+      body: "*"
+    };
+  }
+}
+
+message SetConfigRequest {
+  TrainingSetConfig config = 1;
+}
+
+message SetConfigResponse {
+  TrainingSetConfig config = 1;
+}
+
+message StartSetRequest {
+  string session_id = 1;
+  TrainingSetConfig config = 2;
+}
+
+message StartSetResponse {
+  string session_id = 1;
+  int32 set_index = 2;
+  int64 started_at_ns = 3;
+}
+
+message StopSetRequest {
+  string session_id = 1;
+}
+
+message StopSetResponse {
+  SetSummary summary = 1;
+}
+
+message GetLiveStatusRequest {
+  string session_id = 1;
+}
+
+message GetLiveStatusResponse {
+  LiveTelemetry telemetry = 1;
+}
+
+message StreamLiveTelemetryRequest {
+  string session_id = 1;
+  // Target push rate in Hz (default 30 Hz for web dashboards).
+  int32 max_hz = 2;
+}
+
+message StreamLiveTelemetryResponse {
+  LiveTelemetry telemetry = 1;
+}
+
+message GetRecoveryAdviceRequest {
+  string session_id = 1;
+  // Optional current heart rate in BPM (e.g. from Fitbit Air extension).
+  int32 current_hr_bpm = 2;
+}
+
+message GetRecoveryAdviceResponse {
+  int32 recommended_rest_seconds = 1;
+  bool ready_for_next_set = 2;
+  string advice_text = 3;
+}
+
+message ExportSessionReportRequest {
+  string session_id = 1;
+  bool include_markdown = 2;
+}
+
+message ExportSessionReportResponse {
+  SessionReport report = 1;
+}
+
+message QueryHistoryRequest {
+  ExerciseType exercise = 1;
+  int32 limit = 2;
+  int64 since_unix_sec = 3;
+}
+
+message QueryHistoryResponse {
+  repeated SetSummary sets = 1;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  // Service health status (e.g. "ok").
+  string status = 1;
+  // Service build version.
+  string version = 2;
+  // Monotonic timestamp in nanoseconds.
+  int64 timestamp_ns = 3;
+}
+
+message GetSystemStatusRequest {}
+
+message GetSystemStatusResponse {
+  string hal_mode = 1;
+  double camera_fps = 2;
+  uint64 resident_memory_bytes = 3;
+  bool busy_lock_held = 4;
+  CameraTiltStatus tilt_status = 5;
+  int64 uptime_ns = 6;
+}
+
+message StartCalibrationRequest {
+  // Known standard plate diameter in meters (default 0.450 m).
+  double plate_diameter_m = 1;
+  // Number of resting IMU samples to average for gravity tilt calibration (default 30).
+  int32 imu_sample_count = 2;
+}
+
+message StartCalibrationResponse {
+  double pixels_per_meter = 1;
+  CameraTiltStatus tilt_status = 2;
+}
