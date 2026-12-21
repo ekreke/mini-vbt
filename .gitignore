@@ -1,0 +1,31 @@
+# Local board skills (copied from vendor devkit, not tracked in git)
+.agents/skills/
+
+# Local MaixPy helper runtime state and credentials
+.maixpy/
+
+# Large offline replay videos and raw frame dumps
+testdata/replays/*
+!testdata/replays/.gitkeep
+
+# Build artifacts and binaries
+/bin/
+/dist/
+/mini-vbt
+*.out
+*.test
+
+# Local configs, secrets, and runtime databases
+configs/mini-vbt.yaml
+configs/o5_tools.json
+*.db
+*.db-shm
+*.db-wal
+*.jsonl
+.env
+.env.*
+
+# OS and IDE files
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,88 @@
+# mini-vbt Development Roadmap
+
+> 基于松果派 PineaCAM（MaixCAM2 / AX620E / 512MB RAM / `ov_os04d10` 120FPS / 3.2 TOPS NPU）复刻 Output Sports 核心能力（VBT 杠铃测速 + ROM 关节活动度评估），融合 Agent Harness 与独立多模态 LLM 抽象层。
+
+## 架构红线与全局约定
+
+- **技术栈**：Go 主程序 + 极薄 C 胶水层（CGo 直调 `/opt/lib/libax_*.so` 与 `/usr/lib/libmaixcam_lib.so`），单二进制部署；禁用 Python 运行时与 OpenCV / gocv 等重型依赖。
+- **内存目标**：常驻内存 ≤ 45 MB（适配板端 512MB RAM / 447MB Linux 可用内存）。
+- **物理坐标系**：世界坐标系统一 **`+Z` 垂直向上**，单位固定 **`m`、`m/s`、`m/s²`**。
+- **单调时钟**：时间戳全链路统一 **`int64` 纳秒（`CLOCK_MONOTONIC`）**。
+- **Go 编码规范**：
+  - `internal/assemble` 中所有方法均为**可导出（Exported）**。
+  - **全部代码注释统一使用英文（English comments）**。
+  - Go Module：`github.com/ekreke/mini-vbt`。
+- **硬件独占协调**：O5 Harness 采用 `"foreground.mode": "audio"`（独占麦/扬声器 + 回声消除），`mini-vbt` 独占摄像头与 NPU，运行时写入 `/maixapp/modelbest/run/busy` PID 标记。
+
+---
+
+## 里程碑与子任务拆解
+
+### M0：仓库骨架初始化（当前阶段）
+- [x] `M0.1` 在 `/Users/john/dev/ekreke/mini-vbt` 切换至 `develop` 分支
+- [x] `M0.2` 创建 `.gitignore`（忽略 `.agents/skills/` 与大体积回放包），将开发包中的 `pineacam` 与 `maixpy` Skill 复制到 `.agents/skills/`
+- [x] `M0.3` `mkdir -p` 创建全部目录并 `touch` 创建空文件骨架
+- [x] `M0.4` 写入本路线图文档 `docs/ROADMAP.md`
+
+**验收标准**：目录树完整匹配；`git status` 不追踪 `.agents/skills/`；全部代码文件为空占位。
+
+---
+
+### M1：基础底座与 HAL / 离线回放
+- [ ] `M1.1` 初始化 `go.mod`（`github.com/ekreke/mini-vbt`）、`Makefile`、`README.md` 与 `internal/clock/monotonic.go`
+- [ ] `M1.2` 定义 `internal/model/{types,config,report}.go`（`+Z` 向上物理量、训练组配置、战报模型）
+- [ ] `M1.3` 实现 `internal/hal/{hal,hal_mock,hal_replay,busy_lock}.go`（统一 `Camera`/`NPU`/`IMU` 接口、零 OpenCV 离线帧流回放驱动、PID 忙碌锁）
+- [ ] `M1.4` 编写 `scripts/prepare_replay.sh`，拉取 1 条公开深蹲样例视频（见下方清单）转码为 `640×480` 帧流 + `meta.json` 并验证本机回放
+
+**验收标准**：`go test -race ./internal/clock ./internal/model ./internal/hal` 全绿；本机可通过 `ReplayCamera` 按准确帧率步进回放视频帧。
+
+---
+
+### M2：VBT（模块 A）与 ROM（模块 C）核心引擎
+- [ ] `M2.1` 实现 `internal/vision/{calibration,vbt_tracker,pose_parser}.go`（450mm 标准杠铃片像素-米标定、纯 Go 低通平滑追踪、COCO17 骨骼解析）
+- [ ] `M2.2` 实现 `internal/kinematics/vbt_engine.go`（向心/离心相位切分、MV/PV、功率、Bar Path 轨迹、速度流失率 VL%）
+- [ ] `M2.3` 实现 `internal/kinematics/rom_engine.go`（髋/膝/踝/肩关节角度、深蹲深度与左右对称性）
+- [ ] `M2.4` 编写 L1 合成运动学真值单测（`testdata/fixtures/`）与 L2 公开深蹲视频回放回归测试
+
+**验收标准**：合成真值测试速度与角度误差 `< 1%`；`go test -race ./internal/vision ./internal/kinematics` 全绿。
+
+---
+
+### M3：多模态 LLM 抽象层与会话/存储闭环
+- [ ] `M3.1` 实现 `internal/llm/{provider,multimodal,mock_client}.go`（统一抽象 Chat / Vision / Audio / ToolCall 能力）
+- [ ] `M3.2` 实现 `internal/llm/{map_client,openai_compat}.go`（对接面壁 MAP `MiniCPM-V` / `VoxCPM2` / `MiniCPM5` 及第三方 OpenAI 兼容多模态模型）
+- [ ] `M3.3` 实现 `internal/storage/{store,sqlite_store}.go`（`sessions` / `sets` / `reps` / `rom_records` / `hr_samples` 表结构与历史周期查询）
+- [ ] `M3.4` 实现 `internal/session/{manager,recovery,reporter}.go`（VL% 阈值停组提醒、组间恢复建议与 Fitbit Air 心率扩展口、跨周期战报对比生成）
+
+**验收标准**：Mock LLM + SQLite 联调通过；可自动生成对比上周同动作有效容量、平均速度趋势与 VL% 达标组数的 Markdown/卡片战报。
+
+---
+
+### M4：Agent Harness 工具服务与局域网 Web 看板
+- [ ] `M4.1` 实现 `internal/harness/{tools,http_handler,mcp_handler}.go` 与 `configs/o5_tools.example.json`（暴露 `set_config`、`get_live_status`、`get_recovery_advice`、`export_session_report`、`query_history`）
+- [ ] `M4.2` 实现 `internal/server/{router,hub}.go` 与 `web/dist/index.html`（`go:embed` 打入单二进制，适配手机浏览器与 Android App WebView）
+- [ ] `M4.3` 实现 `internal/assemble/app.go`（全部方法可导出）与 `cmd/mini-vbt/main.go`（优雅退出与信号处理）
+
+**验收标准**：`curl` 模拟 O5 Harness 调用工具接口生效；手机浏览器 / WebView 实时展示速度曲线、杠铃轨迹、ROM 角度与战报卡片。
+
+---
+
+### M5：松果派 CGo 真机对接与 120FPS 性能压测
+- [ ] `M5.1` 实现 `internal/hal/{ax_bridge.h,ax_bridge.c,hal_ax620e.go}`，极薄 C 胶水层直调 `libax_engine.so`（`yolo11n_pose` / `yolo11n`）与 `libmaixcam_lib.so`（`ov_os04d10` 120FPS）
+- [ ] `M5.2` 实现 `internal/hal/recorder.go`（一键录包）与 `scripts/deploy_songguo.sh`（不修改板端预装目录）
+- [ ] `M5.3` 松果派真机执行 L2 离线视频回放与 L3 实拍压测，验证 120FPS 稳定性、NPU 延迟、常驻内存 ≤ 45MB 及 `/maixapp/modelbest/run/busy` 锁行为
+
+**验收标准**：单二进制部署至 `songguo` 稳定运行，常驻内存 ≤ 45MB，零 Python/OpenCV 依赖。
+
+---
+
+## 离线测试视频与公开数据集清单
+
+| 类别 | 资源 | 内容 | 适用场景 |
+| :--- | :--- | :--- | :--- |
+| HuggingFace | [`webbrain-one/gym-exercises`](https://huggingface.co/datasets/webbrain-one/gym-exercises) | 健身动作示范视频（`.mp4`/`.webm`，含深蹲） | ROM 姿态评估回归 |
+| HuggingFace | [`RickyRiccio/Real_Time_Exercise_Recognition_Dataset`](https://huggingface.co/datasets/RickyRiccio/Real_Time_Exercise_Recognition_Dataset) | 真实 + 合成实时健身视频（Squat / Barbell Curl / Shoulder Press） | ROM + 动作计数鲁棒性 |
+| HuggingFace | [`linoyts/wan_doing_single_squat`](https://huggingface.co/datasets/linoyts/wan_doing_single_squat) | 负重杠铃深蹲视频片段 | VBT + ROM 深蹲冒烟 |
+| GitHub | [`NeythonLecStreitz/BarbellTrackingCode`](https://github.com/NeythonLecStreitz/BarbellTrackingCode) | 内含 `test_squat.mov` 杠铃深蹲样例 | VBT 首条端到端验证 |
+| GitHub | [`kostecky/VBT-Barbell-Tracker`](https://github.com/kostecky/VBT-Barbell-Tracker) | 内含 `press.mp4` 杠铃追踪样例 | VBT 速度基准对照 |
+| 扩展标注集 | Roboflow Universe (`Barbell Tracker`) / `Fitness-AQA` | 杠铃片目标检测标注与深蹲质量评估 | 二期微调专用 `yolo11n_barbell.axmodel` |
