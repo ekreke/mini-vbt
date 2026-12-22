@@ -167,6 +167,8 @@ message QueryHistoryRequest {
   ExerciseType exercise = 1;
   int32 limit = 2;
   int64 since_unix_sec = 3;
+  // Exact custom exercise name after trimming. Empty leaves names unfiltered.
+  string custom_exercise_name = 4;
 }
 
 message QueryHistoryResponse {

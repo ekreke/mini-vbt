@@ -705,12 +705,14 @@ func (x *ExportSessionReportResponse) GetReport() *SessionReport {
 }
 
 type QueryHistoryRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Exercise      ExerciseType           `protobuf:"varint,1,opt,name=exercise,proto3,enum=minivbt.v1.ExerciseType" json:"exercise,omitempty"`
-	Limit         int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
-	SinceUnixSec  int64                  `protobuf:"varint,3,opt,name=since_unix_sec,json=sinceUnixSec,proto3" json:"since_unix_sec,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Exercise     ExerciseType           `protobuf:"varint,1,opt,name=exercise,proto3,enum=minivbt.v1.ExerciseType" json:"exercise,omitempty"`
+	Limit        int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	SinceUnixSec int64                  `protobuf:"varint,3,opt,name=since_unix_sec,json=sinceUnixSec,proto3" json:"since_unix_sec,omitempty"`
+	// Exact custom exercise name after trimming. Empty leaves names unfiltered.
+	CustomExerciseName string `protobuf:"bytes,4,opt,name=custom_exercise_name,json=customExerciseName,proto3" json:"custom_exercise_name,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *QueryHistoryRequest) Reset() {
@@ -762,6 +764,13 @@ func (x *QueryHistoryRequest) GetSinceUnixSec() int64 {
 		return x.SinceUnixSec
 	}
 	return 0
+}
+
+func (x *QueryHistoryRequest) GetCustomExerciseName() string {
+	if x != nil {
+		return x.CustomExerciseName
+	}
+	return ""
 }
 
 type QueryHistoryResponse struct {
@@ -1182,11 +1191,12 @@ const file_minivbt_v1_service_proto_rawDesc = "" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12)\n" +
 	"\x10include_markdown\x18\x02 \x01(\bR\x0fincludeMarkdown\"P\n" +
 	"\x1bExportSessionReportResponse\x121\n" +
-	"\x06report\x18\x01 \x01(\v2\x19.minivbt.v1.SessionReportR\x06report\"\x87\x01\n" +
+	"\x06report\x18\x01 \x01(\v2\x19.minivbt.v1.SessionReportR\x06report\"\xb9\x01\n" +
 	"\x13QueryHistoryRequest\x124\n" +
 	"\bexercise\x18\x01 \x01(\x0e2\x18.minivbt.v1.ExerciseTypeR\bexercise\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\x05R\x05limit\x12$\n" +
-	"\x0esince_unix_sec\x18\x03 \x01(\x03R\fsinceUnixSec\"B\n" +
+	"\x0esince_unix_sec\x18\x03 \x01(\x03R\fsinceUnixSec\x120\n" +
+	"\x14custom_exercise_name\x18\x04 \x01(\tR\x12customExerciseName\"B\n" +
 	"\x14QueryHistoryResponse\x12*\n" +
 	"\x04sets\x18\x01 \x03(\v2\x16.minivbt.v1.SetSummaryR\x04sets\"\x0f\n" +
 	"\rHealthRequest\"e\n" +

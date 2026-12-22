@@ -529,6 +529,10 @@ type ROMMeasurement struct {
 	// Left-right symmetry score in [0, 100].
 	SymmetryScore float64 `protobuf:"fixed64,10,opt,name=symmetry_score,json=symmetryScore,proto3" json:"symmetry_score,omitempty"`
 	TimestampNs   int64   `protobuf:"varint,11,opt,name=timestamp_ns,json=timestampNs,proto3" json:"timestamp_ns,omitempty"`
+	// Valid bits 0-7 mark left/right hip, knee, ankle, shoulder in that order.
+	// Bits 8 and 9 mark squat depth and symmetry. Zero (including legacy
+	// messages) means no confirmed readings. A marked value can be zero.
+	ValidMask     uint32 `protobuf:"varint,12,opt,name=valid_mask,json=validMask,proto3" json:"valid_mask,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -636,6 +640,13 @@ func (x *ROMMeasurement) GetSymmetryScore() float64 {
 func (x *ROMMeasurement) GetTimestampNs() int64 {
 	if x != nil {
 		return x.TimestampNs
+	}
+	return 0
+}
+
+func (x *ROMMeasurement) GetValidMask() uint32 {
+	if x != nil {
+		return x.ValidMask
 	}
 	return 0
 }
@@ -795,8 +806,10 @@ type SetSummary struct {
 	Reps            []*RepMetrics          `protobuf:"bytes,9,rep,name=reps,proto3" json:"reps,omitempty"`
 	StartedAtNs     int64                  `protobuf:"varint,10,opt,name=started_at_ns,json=startedAtNs,proto3" json:"started_at_ns,omitempty"`
 	EndedAtNs       int64                  `protobuf:"varint,11,opt,name=ended_at_ns,json=endedAtNs,proto3" json:"ended_at_ns,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Empty for standard exercises and unnamed legacy records.
+	CustomExerciseName string `protobuf:"bytes,12,opt,name=custom_exercise_name,json=customExerciseName,proto3" json:"custom_exercise_name,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SetSummary) Reset() {
@@ -906,6 +919,13 @@ func (x *SetSummary) GetEndedAtNs() int64 {
 	return 0
 }
 
+func (x *SetSummary) GetCustomExerciseName() string {
+	if x != nil {
+		return x.CustomExerciseName
+	}
+	return ""
+}
+
 // PeriodComparison compares the current session against a previous period (e.g. last week).
 type PeriodComparison struct {
 	state                   protoimpl.MessageState `protogen:"open.v1"`
@@ -913,8 +933,14 @@ type PeriodComparison struct {
 	EffectiveVolumeDeltaPct float64                `protobuf:"fixed64,2,opt,name=effective_volume_delta_pct,json=effectiveVolumeDeltaPct,proto3" json:"effective_volume_delta_pct,omitempty"`
 	MeanVelocityDeltaMps    float64                `protobuf:"fixed64,3,opt,name=mean_velocity_delta_mps,json=meanVelocityDeltaMps,proto3" json:"mean_velocity_delta_mps,omitempty"`
 	VlCompliantSetsDelta    int32                  `protobuf:"varint,4,opt,name=vl_compliant_sets_delta,json=vlCompliantSetsDelta,proto3" json:"vl_compliant_sets_delta,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Absolute change in kg, including when the baseline volume is zero.
+	EffectiveVolumeDeltaKg float64 `protobuf:"fixed64,5,opt,name=effective_volume_delta_kg,json=effectiveVolumeDeltaKg,proto3" json:"effective_volume_delta_kg,omitempty"`
+	// Only interpret effective_volume_delta_pct when this is true.
+	HasVolumeDeltaPct bool `protobuf:"varint,6,opt,name=has_volume_delta_pct,json=hasVolumeDeltaPct,proto3" json:"has_volume_delta_pct,omitempty"`
+	// Only interpret mean_velocity_delta_mps when this is true.
+	HasMeanVelocityDelta bool `protobuf:"varint,7,opt,name=has_mean_velocity_delta,json=hasMeanVelocityDelta,proto3" json:"has_mean_velocity_delta,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *PeriodComparison) Reset() {
@@ -975,6 +1001,27 @@ func (x *PeriodComparison) GetVlCompliantSetsDelta() int32 {
 	return 0
 }
 
+func (x *PeriodComparison) GetEffectiveVolumeDeltaKg() float64 {
+	if x != nil {
+		return x.EffectiveVolumeDeltaKg
+	}
+	return 0
+}
+
+func (x *PeriodComparison) GetHasVolumeDeltaPct() bool {
+	if x != nil {
+		return x.HasVolumeDeltaPct
+	}
+	return false
+}
+
+func (x *PeriodComparison) GetHasMeanVelocityDelta() bool {
+	if x != nil {
+		return x.HasMeanVelocityDelta
+	}
+	return false
+}
+
 // SessionReport is the full post-session report returned to clients and O5 Harness.
 type SessionReport struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
@@ -986,6 +1033,8 @@ type SessionReport struct {
 	Comparison      *PeriodComparison      `protobuf:"bytes,6,opt,name=comparison,proto3" json:"comparison,omitempty"`
 	RecoveryAdvice  string                 `protobuf:"bytes,7,opt,name=recovery_advice,json=recoveryAdvice,proto3" json:"recovery_advice,omitempty"`
 	MarkdownSummary string                 `protobuf:"bytes,8,opt,name=markdown_summary,json=markdownSummary,proto3" json:"markdown_summary,omitempty"`
+	// Public error code such as history_unavailable. Empty for no history.
+	ComparisonError string `protobuf:"bytes,9,opt,name=comparison_error,json=comparisonError,proto3" json:"comparison_error,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1076,6 +1125,13 @@ func (x *SessionReport) GetMarkdownSummary() string {
 	return ""
 }
 
+func (x *SessionReport) GetComparisonError() string {
+	if x != nil {
+		return x.ComparisonError
+	}
+	return ""
+}
+
 var File_minivbt_v1_common_proto protoreflect.FileDescriptor
 
 const file_minivbt_v1_common_proto_rawDesc = "" +
@@ -1116,7 +1172,7 @@ const file_minivbt_v1_common_proto_rawDesc = "" +
 	"\x11velocity_loss_pct\x18\t \x01(\x01R\x0fvelocityLossPct\x12+\n" +
 	"\bbar_path\x18\n" +
 	" \x03(\v2\x10.minivbt.v1.Vec3R\abarPath\x12&\n" +
-	"\x0fcompleted_at_ns\x18\v \x01(\x03R\rcompletedAtNs\"\xb6\x03\n" +
+	"\x0fcompleted_at_ns\x18\v \x01(\x03R\rcompletedAtNs\"\xd5\x03\n" +
 	"\x0eROMMeasurement\x12 \n" +
 	"\fleft_hip_deg\x18\x01 \x01(\x01R\n" +
 	"leftHipDeg\x12\"\n" +
@@ -1130,7 +1186,9 @@ const file_minivbt_v1_common_proto_rawDesc = "" +
 	"\rsquat_depth_m\x18\t \x01(\x01R\vsquatDepthM\x12%\n" +
 	"\x0esymmetry_score\x18\n" +
 	" \x01(\x01R\rsymmetryScore\x12!\n" +
-	"\ftimestamp_ns\x18\v \x01(\x03R\vtimestampNs\"\xb9\x04\n" +
+	"\ftimestamp_ns\x18\v \x01(\x03R\vtimestampNs\x12\x1d\n" +
+	"\n" +
+	"valid_mask\x18\f \x01(\rR\tvalidMask\"\xb9\x04\n" +
 	"\rLiveTelemetry\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
@@ -1149,7 +1207,7 @@ const file_minivbt_v1_common_proto_rawDesc = "" +
 	"latest_rom\x18\v \x01(\v2\x1a.minivbt.v1.ROMMeasurementR\tlatestRom\x12\x1d\n" +
 	"\n" +
 	"camera_fps\x18\f \x01(\x01R\tcameraFps\x12!\n" +
-	"\ftimestamp_ns\x18\r \x01(\x03R\vtimestampNs\"\xb7\x03\n" +
+	"\ftimestamp_ns\x18\r \x01(\x03R\vtimestampNs\"\xe9\x03\n" +
 	"\n" +
 	"SetSummary\x12\x1b\n" +
 	"\tset_index\x18\x01 \x01(\x05R\bsetIndex\x124\n" +
@@ -1163,12 +1221,16 @@ const file_minivbt_v1_common_proto_rawDesc = "" +
 	"\x04reps\x18\t \x03(\v2\x16.minivbt.v1.RepMetricsR\x04reps\x12\"\n" +
 	"\rstarted_at_ns\x18\n" +
 	" \x01(\x03R\vstartedAtNs\x12\x1e\n" +
-	"\vended_at_ns\x18\v \x01(\x03R\tendedAtNs\"\xe4\x01\n" +
+	"\vended_at_ns\x18\v \x01(\x03R\tendedAtNs\x120\n" +
+	"\x14custom_exercise_name\x18\f \x01(\tR\x12customExerciseName\"\x87\x03\n" +
 	"\x10PeriodComparison\x12%\n" +
 	"\x0ebaseline_label\x18\x01 \x01(\tR\rbaselineLabel\x12;\n" +
 	"\x1aeffective_volume_delta_pct\x18\x02 \x01(\x01R\x17effectiveVolumeDeltaPct\x125\n" +
 	"\x17mean_velocity_delta_mps\x18\x03 \x01(\x01R\x14meanVelocityDeltaMps\x125\n" +
-	"\x17vl_compliant_sets_delta\x18\x04 \x01(\x05R\x14vlCompliantSetsDelta\"\xed\x02\n" +
+	"\x17vl_compliant_sets_delta\x18\x04 \x01(\x05R\x14vlCompliantSetsDelta\x129\n" +
+	"\x19effective_volume_delta_kg\x18\x05 \x01(\x01R\x16effectiveVolumeDeltaKg\x12/\n" +
+	"\x14has_volume_delta_pct\x18\x06 \x01(\bR\x11hasVolumeDeltaPct\x125\n" +
+	"\x17has_mean_velocity_delta\x18\a \x01(\bR\x14hasMeanVelocityDelta\"\x98\x03\n" +
 	"\rSessionReport\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\"\n" +
@@ -1181,7 +1243,8 @@ const file_minivbt_v1_common_proto_rawDesc = "" +
 	"comparison\x18\x06 \x01(\v2\x1c.minivbt.v1.PeriodComparisonR\n" +
 	"comparison\x12'\n" +
 	"\x0frecovery_advice\x18\a \x01(\tR\x0erecoveryAdvice\x12)\n" +
-	"\x10markdown_summary\x18\b \x01(\tR\x0fmarkdownSummary*\xbd\x01\n" +
+	"\x10markdown_summary\x18\b \x01(\tR\x0fmarkdownSummary\x12)\n" +
+	"\x10comparison_error\x18\t \x01(\tR\x0fcomparisonError*\xbd\x01\n" +
 	"\fExerciseType\x12\x1d\n" +
 	"\x19EXERCISE_TYPE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13EXERCISE_TYPE_SQUAT\x10\x01\x12\x1d\n" +

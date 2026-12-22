@@ -309,7 +309,22 @@ type RepMetrics struct {
 	CompletedAtNS       int64   `json:"completed_at_ns"`
 }
 
-// ROMMeasurement stores joint range-of-motion angles derived from COCO17 pose keypoints.
+// ROMValidity bitmask flags persisted alongside ROMMeasurement to distinguish
+// valid zero readings (e.g. parallel 0.000m squat depth or 0 symmetry score) from occluded joints.
+const (
+	ROMValidLeftHip uint32 = 1 << iota
+	ROMValidRightHip
+	ROMValidLeftKnee
+	ROMValidRightKnee
+	ROMValidLeftAnkle
+	ROMValidRightAnkle
+	ROMValidLeftShoulder
+	ROMValidRightShoulder
+	ROMValidSquatDepth
+	ROMValidSymmetry
+)
+
+// ROMMeasurement stores joint range-of-motion angles derived from pose keypoints.
 type ROMMeasurement struct {
 	LeftHipDeg       float64 `json:"left_hip_deg"`
 	RightHipDeg      float64 `json:"right_hip_deg"`
@@ -322,6 +337,12 @@ type ROMMeasurement struct {
 	SquatDepthM      float64 `json:"squat_depth_m"`
 	SymmetryScore    float64 `json:"symmetry_score"`
 	TimestampNS      int64   `json:"timestamp_ns"`
+	ValidMask        uint32  `json:"valid_mask,omitempty"`
+}
+
+// HasValid reports whether all bits in mask are set on this ROMMeasurement.
+func (r ROMMeasurement) HasValid(mask uint32) bool {
+	return mask != 0 && (r.ValidMask&mask) == mask
 }
 
 // LiveTelemetry represents a real-time frame snapshot emitted by the active session.
@@ -339,4 +360,25 @@ type LiveTelemetry struct {
 	LatestROM             *ROMMeasurement `json:"latest_rom,omitempty"`
 	CameraFPS             float64         `json:"camera_fps"`
 	TimestampNS           int64           `json:"timestamp_ns"`
+}
+
+// HRSample represents one heart-rate reading (e.g. from Fitbit Air or BLE HR strap).
+type HRSample struct {
+	SessionID         string `json:"session_id"`
+	BPM               int    `json:"bpm"`
+	Source            string `json:"source,omitempty"`
+	TimestampNS       int64  `json:"timestamp_ns"`
+	RecordedAtUnixSec int64  `json:"recorded_at_unix_sec"`
+}
+
+// RecoveryAdvice summarizes inter-set readiness and recommended rest duration.
+type RecoveryAdvice struct {
+	RecommendedRestSeconds int     `json:"recommended_rest_seconds"`
+	ReadyForNextSet        bool    `json:"ready_for_next_set"`
+	AdviceText             string  `json:"advice_text"`
+	CurrentHRBPM           int     `json:"current_hr_bpm,omitempty"`
+	HRSource               string  `json:"hr_source,omitempty"`
+	HRIsLive               bool    `json:"hr_is_live,omitempty"`
+	HRAgeSeconds           int     `json:"hr_age_seconds,omitempty"`
+	LastVelocityLossPct    float64 `json:"last_velocity_loss_pct"`
 }

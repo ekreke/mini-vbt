@@ -51,10 +51,10 @@
 ---
 
 ### M3：多模态 LLM 抽象层与会话/存储闭环
-- [ ] `M3.1` 实现 `internal/llm/{provider,multimodal,mock_client}.go`（统一抽象 Chat / Vision / Audio / ToolCall 能力）
-- [ ] `M3.2` 实现 `internal/llm/{map_client,openai_compat}.go`（对接面壁 MAP `MiniCPM-V` / `VoxCPM2` / `MiniCPM5` 及第三方 OpenAI 兼容多模态模型）
-- [ ] `M3.3` 实现 `internal/storage/{store,sqlite_store}.go`（`sessions` / `sets` / `reps` / `rom_records` / `hr_samples` 表结构与历史周期查询）
-- [ ] `M3.4` 实现 `internal/session/{manager,recovery,reporter}.go`（VL% 阈值停组提醒、组间恢复建议与 Fitbit Air 心率扩展口、跨周期战报对比生成）
+- [x] `M3.1` 实现 `internal/llm/{provider,multimodal,mock_client}.go`（统一抽象 Chat / Vision / Audio / ToolCall 能力）
+- [x] `M3.2` 实现 `internal/llm/{map_client,openai_compat}.go`（对接面壁 MAP `MiniCPM-V` / `VoxCPM2` / `MiniCPM5` 及第三方 OpenAI 兼容多模态模型）
+- [x] `M3.3` 实现 `internal/storage/{store,sqlite_store}.go`（`sessions` / `sets` / `reps` / `rom_records` / `hr_samples` 表结构与历史周期查询）
+- [x] `M3.4` 实现 `internal/session/{manager,recovery,reporter}.go`（VL% 阈值停组提醒、组间恢复建议与 Fitbit Air 心率扩展口、跨周期战报对比生成）
 
 **验收标准**：Mock LLM + SQLite 联调通过；可自动生成对比上周同动作有效容量、平均速度趋势与 VL% 达标组数的 Markdown/卡片战报。
 

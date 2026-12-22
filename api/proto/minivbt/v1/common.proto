@@ -101,6 +101,10 @@ message ROMMeasurement {
   // Left-right symmetry score in [0, 100].
   double symmetry_score = 10;
   int64 timestamp_ns = 11;
+  // Valid bits 0-7 mark left/right hip, knee, ankle, shoulder in that order.
+  // Bits 8 and 9 mark squat depth and symmetry. Zero (including legacy
+  // messages) means no confirmed readings. A marked value can be zero.
+  uint32 valid_mask = 12;
 }
 
 // LiveTelemetry represents a real-time frame snapshot pushed to frontend dashboards.
@@ -133,6 +137,8 @@ message SetSummary {
   repeated RepMetrics reps = 9;
   int64 started_at_ns = 10;
   int64 ended_at_ns = 11;
+  // Empty for standard exercises and unnamed legacy records.
+  string custom_exercise_name = 12;
 }
 
 // PeriodComparison compares the current session against a previous period (e.g. last week).
@@ -141,6 +147,12 @@ message PeriodComparison {
   double effective_volume_delta_pct = 2;
   double mean_velocity_delta_mps = 3;
   int32 vl_compliant_sets_delta = 4;
+  // Absolute change in kg, including when the baseline volume is zero.
+  double effective_volume_delta_kg = 5;
+  // Only interpret effective_volume_delta_pct when this is true.
+  bool has_volume_delta_pct = 6;
+  // Only interpret mean_velocity_delta_mps when this is true.
+  bool has_mean_velocity_delta = 7;
 }
 
 // SessionReport is the full post-session report returned to clients and O5 Harness.
@@ -153,4 +165,6 @@ message SessionReport {
   PeriodComparison comparison = 6;
   string recovery_advice = 7;
   string markdown_summary = 8;
+  // Public error code such as history_unavailable. Empty for no history.
+  string comparison_error = 9;
 }

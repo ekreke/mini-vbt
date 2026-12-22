@@ -1,0 +1,28 @@
+# mini-vbt runtime configuration example
+# Copy to configs/mini-vbt.yaml for local overrides (ignored by git).
+# Never put plaintext API keys in this file; provide credentials via environment variables.
+
+hal_mode: "replay" # mock | replay | ax620e
+camera_width: 640
+camera_height: 480
+camera_fps: 120.0
+replay_dir: "testdata/replays/squat_sample"
+
+grpc_addr: ":50051"
+http_addr: ":8080"
+sqlite_path: "mini-vbt.db"
+busy_lock_path: "/maixapp/modelbest/run/busy"
+enable_imu_tilt_correction: true
+
+llm:
+  # provider: mock | map | openai_compat
+  provider: "mock"
+  base_url: "https://api.modelbest.cn/v1"
+  # Environment variable holding your personal API key (e.g. export MODELBEST_API_KEY=...)
+  api_key_env: "MODELBEST_API_KEY"
+  # Replace model IDs with the exact names returned by GET /v1/models for your account.
+  chat_model: "MiniCPM5"
+  vision_model: "MiniCPM-V"
+  speech_model: "VoxCPM2"
+  voice: "default"
+  timeout_sec: 15

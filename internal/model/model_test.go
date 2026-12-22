@@ -113,8 +113,15 @@ func TestConfigs_Validation(t *testing.T) {
 	badApp := appCfg
 	badApp.HALMode = HALModeReplay
 	badApp.ReplayDir = ""
-	if err := badApp.Validate(); err == nil {
+	if badApp.Validate() == nil {
 		t.Fatalf("expected error for empty replay_dir in replay mode")
+	}
+
+	badLLM := appCfg
+	badLLM.LLM.Provider = LLMProviderOpenAICompat
+	badLLM.LLM.BaseURL = ""
+	if err := badLLM.Validate(); err == nil {
+		t.Fatalf("expected error for empty llm.base_url in openai_compat mode")
 	}
 }
 

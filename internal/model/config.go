@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // ExerciseType identifies the tracked resistance movement.
@@ -27,6 +28,59 @@ const (
 
 // DefaultBusyLockPath is the PineaCAM board-level hardware busy PID marker path.
 const DefaultBusyLockPath = "/maixapp/modelbest/run/busy"
+
+// LLMProviderKind selects the backing multimodal LLM implementation.
+type LLMProviderKind string
+
+const (
+	LLMProviderMock         LLMProviderKind = "mock"
+	LLMProviderMAP          LLMProviderKind = "map"
+	LLMProviderOpenAICompat LLMProviderKind = "openai_compat"
+)
+
+// DefaultMAPBaseURL is the ModelBest MAP API base URL.
+const DefaultMAPBaseURL = "https://api.modelbest.cn/v1"
+
+// LLMConfig configures the multimodal LLM backend without storing plaintext secrets.
+type LLMConfig struct {
+	Provider    LLMProviderKind `json:"provider" yaml:"provider"`
+	BaseURL     string          `json:"base_url,omitempty" yaml:"base_url,omitempty"`
+	APIKeyEnv   string          `json:"api_key_env,omitempty" yaml:"api_key_env,omitempty"`
+	ChatModel   string          `json:"chat_model,omitempty" yaml:"chat_model,omitempty"`
+	VisionModel string          `json:"vision_model,omitempty" yaml:"vision_model,omitempty"`
+	SpeechModel string          `json:"speech_model,omitempty" yaml:"speech_model,omitempty"`
+	Voice       string          `json:"voice,omitempty" yaml:"voice,omitempty"`
+	TimeoutSec  int             `json:"timeout_sec,omitempty" yaml:"timeout_sec,omitempty"`
+}
+
+// DefaultLLMConfig returns a safe local mock LLM configuration.
+func DefaultLLMConfig() LLMConfig {
+	return LLMConfig{
+		Provider:   LLMProviderMock,
+		BaseURL:    DefaultMAPBaseURL,
+		APIKeyEnv:  "MODELBEST_API_KEY",
+		Voice:      "default",
+		TimeoutSec: 15,
+	}
+}
+
+// Validate checks LLMConfig field constraints.
+func (c LLMConfig) Validate() error {
+	switch c.Provider {
+	case "", LLMProviderMock:
+		return nil
+	case LLMProviderMAP, LLMProviderOpenAICompat:
+		if c.Provider == LLMProviderOpenAICompat && c.BaseURL == "" {
+			return errors.New("llm.base_url is required when llm.provider is openai_compat")
+		}
+	default:
+		return fmt.Errorf("unsupported llm.provider %q", c.Provider)
+	}
+	if c.TimeoutSec < 0 {
+		return fmt.Errorf("llm.timeout_sec must be >= 0, got %d", c.TimeoutSec)
+	}
+	return nil
+}
 
 // TrainingSetConfig configures parameters for a single VBT/ROM training set.
 type TrainingSetConfig struct {
@@ -58,7 +112,7 @@ func (c TrainingSetConfig) Validate() error {
 	switch c.Exercise {
 	case ExerciseSquat, ExerciseBenchPress, ExerciseDeadlift, ExerciseOverheadPress:
 	case ExerciseCustom:
-		if c.CustomExerciseName == "" {
+		if strings.TrimSpace(c.CustomExerciseName) == "" {
 			return errors.New("custom_exercise_name is required when exercise is custom")
 		}
 	default:
@@ -84,16 +138,17 @@ func (c TrainingSetConfig) Validate() error {
 
 // AppConfig holds runtime configuration for the mini-vbt daemon.
 type AppConfig struct {
-	HALMode                 HALMode `json:"hal_mode" yaml:"hal_mode"`
-	CameraWidth             int     `json:"camera_width" yaml:"camera_width"`
-	CameraHeight            int     `json:"camera_height" yaml:"camera_height"`
-	CameraFPS               float64 `json:"camera_fps" yaml:"camera_fps"`
-	ReplayDir               string  `json:"replay_dir" yaml:"replay_dir"`
-	GRPCAddr                string  `json:"grpc_addr" yaml:"grpc_addr"`
-	HTTPAddr                string  `json:"http_addr" yaml:"http_addr"`
-	SQLitePath              string  `json:"sqlite_path" yaml:"sqlite_path"`
-	BusyLockPath            string  `json:"busy_lock_path" yaml:"busy_lock_path"`
-	EnableIMUTiltCorrection bool    `json:"enable_imu_tilt_correction" yaml:"enable_imu_tilt_correction"`
+	HALMode                 HALMode   `json:"hal_mode" yaml:"hal_mode"`
+	CameraWidth             int       `json:"camera_width" yaml:"camera_width"`
+	CameraHeight            int       `json:"camera_height" yaml:"camera_height"`
+	CameraFPS               float64   `json:"camera_fps" yaml:"camera_fps"`
+	ReplayDir               string    `json:"replay_dir" yaml:"replay_dir"`
+	GRPCAddr                string    `json:"grpc_addr" yaml:"grpc_addr"`
+	HTTPAddr                string    `json:"http_addr" yaml:"http_addr"`
+	SQLitePath              string    `json:"sqlite_path" yaml:"sqlite_path"`
+	BusyLockPath            string    `json:"busy_lock_path" yaml:"busy_lock_path"`
+	EnableIMUTiltCorrection bool      `json:"enable_imu_tilt_correction" yaml:"enable_imu_tilt_correction"`
+	LLM                     LLMConfig `json:"llm" yaml:"llm"`
 }
 
 // DefaultAppConfig returns default local development configuration.
@@ -109,6 +164,7 @@ func DefaultAppConfig() AppConfig {
 		SQLitePath:              "mini-vbt.db",
 		BusyLockPath:            DefaultBusyLockPath,
 		EnableIMUTiltCorrection: true,
+		LLM:                     DefaultLLMConfig(),
 	}
 }
 
@@ -133,6 +189,9 @@ func (c AppConfig) Validate() error {
 	}
 	if c.HTTPAddr == "" {
 		return errors.New("http_addr must not be empty")
+	}
+	if err := c.LLM.Validate(); err != nil {
+		return err
 	}
 	return nil
 }

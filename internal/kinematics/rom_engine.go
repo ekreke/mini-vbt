@@ -40,6 +40,42 @@ type ROMValidity struct {
 	SymmetryPairs int
 }
 
+// Mask encodes per-metric validity flags into a persistent bitmask.
+func (v ROMValidity) Mask() uint32 {
+	var mask uint32
+	if v.LeftHip {
+		mask |= model.ROMValidLeftHip
+	}
+	if v.RightHip {
+		mask |= model.ROMValidRightHip
+	}
+	if v.LeftKnee {
+		mask |= model.ROMValidLeftKnee
+	}
+	if v.RightKnee {
+		mask |= model.ROMValidRightKnee
+	}
+	if v.LeftAnkle {
+		mask |= model.ROMValidLeftAnkle
+	}
+	if v.RightAnkle {
+		mask |= model.ROMValidRightAnkle
+	}
+	if v.LeftShoulder {
+		mask |= model.ROMValidLeftShoulder
+	}
+	if v.RightShoulder {
+		mask |= model.ROMValidRightShoulder
+	}
+	if v.SquatDepth {
+		mask |= model.ROMValidSquatDepth
+	}
+	if v.Symmetry {
+		mask |= model.ROMValidSymmetry
+	}
+	return mask
+}
+
 // ROMResult pairs the contract ROMMeasurement with per-joint validity flags for occlusion handling.
 type ROMResult struct {
 	Measurement model.ROMMeasurement
@@ -160,6 +196,7 @@ func (e *ROMEngine) Evaluate(pose vision.ParsedPose, scale vision.ScaleCalibrati
 		res.Valid.SymmetryPairs = pairs
 	}
 
+	res.Measurement.ValidMask = res.Valid.Mask()
 	return res
 }
 

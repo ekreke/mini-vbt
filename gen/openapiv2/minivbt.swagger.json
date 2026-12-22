@@ -95,6 +95,13 @@
             "required": false,
             "type": "string",
             "format": "int64"
+          },
+          {
+            "name": "customExerciseName",
+            "description": "Exact custom exercise name after trimming. Empty leaves names unfiltered.",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -624,6 +631,19 @@
         "vlCompliantSetsDelta": {
           "type": "integer",
           "format": "int32"
+        },
+        "effectiveVolumeDeltaKg": {
+          "type": "number",
+          "format": "double",
+          "description": "Absolute change in kg, including when the baseline volume is zero."
+        },
+        "hasVolumeDeltaPct": {
+          "type": "boolean",
+          "description": "Only interpret effective_volume_delta_pct when this is true."
+        },
+        "hasMeanVelocityDelta": {
+          "type": "boolean",
+          "description": "Only interpret mean_velocity_delta_mps when this is true."
         }
       },
       "description": "PeriodComparison compares the current session against a previous period (e.g. last week)."
@@ -688,6 +708,11 @@
         "timestampNs": {
           "type": "string",
           "format": "int64"
+        },
+        "validMask": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Valid bits 0-7 mark left/right hip, knee, ankle, shoulder in that order.\nBits 8 and 9 mark squat depth and symmetry. Zero (including legacy\nmessages) means no confirmed readings. A marked value can be zero."
         }
       },
       "description": "ROMMeasurement stores joint angle metrics extracted from COCO17 pose estimation."
@@ -803,6 +828,10 @@
         },
         "markdownSummary": {
           "type": "string"
+        },
+        "comparisonError": {
+          "type": "string",
+          "description": "Public error code such as history_unavailable. Empty for no history."
         }
       },
       "description": "SessionReport is the full post-session report returned to clients and O5 Harness."
@@ -870,6 +899,10 @@
         "endedAtNs": {
           "type": "string",
           "format": "int64"
+        },
+        "customExerciseName": {
+          "type": "string",
+          "description": "Empty for standard exercises and unnamed legacy records."
         }
       },
       "description": "SetSummary summarizes a completed training set."
