@@ -118,7 +118,16 @@ type Frame struct {
 	Data        []byte
 }
 
-// Keypoint represents one COCO17 human skeleton keypoint in image coordinates.
+// PoseTopology identifies the keypoint index schema of a PoseResult.
+type PoseTopology string
+
+const (
+	PoseTopologyUnknown PoseTopology = ""
+	PoseTopologyCOCO17  PoseTopology = "coco17"
+	PoseTopologyHalpe26 PoseTopology = "halpe26"
+)
+
+// Keypoint represents one human skeleton keypoint in image coordinates.
 type Keypoint struct {
 	ID         int     `json:"id"`
 	X          float64 `json:"x"`
@@ -128,9 +137,10 @@ type Keypoint struct {
 
 // PoseResult holds a full-body pose inference output for a frame.
 type PoseResult struct {
-	TimestampNS int64      `json:"timestamp_ns"`
-	Keypoints   []Keypoint `json:"keypoints"`
-	Score       float64    `json:"score"`
+	TimestampNS int64        `json:"timestamp_ns"`
+	Topology    PoseTopology `json:"topology,omitempty"`
+	Keypoints   []Keypoint   `json:"keypoints"`
+	Score       float64      `json:"score"`
 }
 
 // DetectionBox represents a 2D object detection bounding box in pixel coordinates.

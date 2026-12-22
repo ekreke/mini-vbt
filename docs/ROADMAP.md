@@ -41,10 +41,10 @@
 ---
 
 ### M2：VBT（模块 A）与 ROM（模块 C）核心引擎
-- [ ] `M2.1` 实现 `internal/vision/{calibration,vbt_tracker,pose_parser}.go`（450mm 标准杠铃片像素-米标定、纯 Go 低通平滑追踪、COCO17 骨骼解析）
-- [ ] `M2.2` 实现 `internal/kinematics/vbt_engine.go`（向心/离心相位切分、MV/PV、功率、Bar Path 轨迹、速度流失率 VL%）
-- [ ] `M2.3` 实现 `internal/kinematics/rom_engine.go`（髋/膝/踝/肩关节角度、深蹲深度与左右对称性）
-- [ ] `M2.4` 编写 L1 合成运动学真值单测（`testdata/fixtures/`）与 L2 公开深蹲视频回放回归测试
+- [x] `M2.1` 实现 `internal/vision/{calibration,vbt_tracker,pose_parser}.go`（450mm 标准杠铃片像素-米标定、纯 Go 1€ Filter 低通平滑追踪、Halpe-26 含脚部 6 点与 COCO17 兼容骨骼解析）
+- [x] `M2.2` 实现 `internal/kinematics/vbt_engine.go`（离心优先 + 硬拉向心优先相位切分、MV/PV、动态功率 $P=m(g+a_z)v_z$、Bar Path 降采样轨迹、速度流失率 VL%）
+- [x] `M2.3` 实现 `internal/kinematics/rom_engine.go`（髋/膝/Halpe-26 真实踝背屈/肩关节角度、深蹲深度与单侧遮挡自适应对称性）
+- [x] `M2.4` 编写 L1 合成运动学真值单测（`testdata/fixtures/`）与 L2 公开深蹲视频回放回归测试（`scripts/prepare_annotations.py` + `squat_sample_annotations.jsonl`）
 
 **验收标准**：合成真值测试速度与角度误差 `< 1%`；`go test -race ./internal/vision ./internal/kinematics` 全绿。
 

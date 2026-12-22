@@ -96,6 +96,7 @@ transcode_with_macos_swift() {
   swift - "$SRC_PATH" "$FRAMES_PATH" "$WIDTH" "$HEIGHT" "$FPS" <<'SWIFT'
 import AVFoundation
 import CoreGraphics
+import CoreImage
 import Foundation
 
 guard CommandLine.arguments.count == 6 else {
@@ -117,6 +118,7 @@ let asset = AVURLAsset(url: URL(fileURLWithPath: inputPath))
 
 var videoTrack: AVAssetTrack?
 var durationSec = 0.0
+var preferredTransform = CGAffineTransform.identity
 if #available(macOS 13.0, *) {
     let sem = DispatchSemaphore(value: 0)
     Task {
@@ -124,17 +126,37 @@ if #available(macOS 13.0, *) {
         if let dur = try? await asset.load(.duration) {
             durationSec = CMTimeGetSeconds(dur)
         }
+        if let t = videoTrack, let xf = try? await t.load(.preferredTransform) {
+            preferredTransform = xf
+        }
         sem.signal()
     }
     sem.wait()
 } else {
     videoTrack = asset.tracks(withMediaType: .video).first
     durationSec = CMTimeGetSeconds(asset.duration)
+    if let t = videoTrack {
+        preferredTransform = t.preferredTransform
+    }
 }
 guard let track = videoTrack else {
     fputs("Error: no video track found in \(inputPath)\n", stderr)
     exit(1)
 }
+
+// Map AVAssetTrack preferredTransform to CGImagePropertyOrientation for upright display.
+func orientationFromTransform(_ t: CGAffineTransform) -> CGImagePropertyOrientation {
+    let angle = atan2(t.b, t.a) * 180.0 / .pi
+    let deg = Int((angle.rounded() + 360).truncatingRemainder(dividingBy: 360))
+    switch deg {
+    case 90:  return .right
+    case 180: return .down
+    case 270: return .left
+    default:  return .up
+    }
+}
+let videoOrientation = orientationFromTransform(preferredTransform)
+let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
 guard durationSec.isFinite, durationSec > 0,
       let frameCount = Int(exactly: (durationSec * targetFPS).rounded()) else {
@@ -174,19 +196,13 @@ func writeCurrentRGB() {
 }
 
 func renderPixelBuffer(_ pixelBuffer: CVPixelBuffer) -> Bool {
-    CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-
-    let srcW = CVPixelBufferGetWidth(pixelBuffer)
-    let srcH = CVPixelBufferGetHeight(pixelBuffer)
-    let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-    let srcBase = CVPixelBufferGetBaseAddress(pixelBuffer)!
-
-    let srcBitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-    guard let srcCtx = CGContext(data: srcBase, width: srcW, height: srcH, bitsPerComponent: 8, bytesPerRow: srcBytesPerRow, space: colorSpace, bitmapInfo: srcBitmapInfo.rawValue),
-          let cgImg = srcCtx.makeImage() else {
+    let ciImage = CIImage(cvPixelBuffer: pixelBuffer).oriented(videoOrientation)
+    let extent = ciImage.extent
+    guard let cgImg = ciContext.createCGImage(ciImage, from: extent) else {
         return false
     }
+    let srcW = cgImg.width
+    let srcH = cgImg.height
 
     rgbaBuf.withUnsafeMutableBytes { rawPtr in
         memset(rawPtr.baseAddress!, 0, outW * outH * 4)

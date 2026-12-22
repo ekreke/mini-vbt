@@ -1,0 +1,124 @@
+{
+  "pixels_per_meter": 200.0,
+  "cases": [
+    {
+      "name": "upright_symmetric_halpe26",
+      "topology": "halpe26",
+      "keypoints": [
+        {"id": 5, "x": 300, "y": 100, "confidence": 0.95},
+        {"id": 6, "x": 340, "y": 100, "confidence": 0.95},
+        {"id": 7, "x": 300, "y": 160, "confidence": 0.95},
+        {"id": 8, "x": 340, "y": 160, "confidence": 0.95},
+        {"id": 11, "x": 300, "y": 210, "confidence": 0.95},
+        {"id": 12, "x": 340, "y": 210, "confidence": 0.95},
+        {"id": 13, "x": 300, "y": 300, "confidence": 0.95},
+        {"id": 14, "x": 340, "y": 300, "confidence": 0.95},
+        {"id": 15, "x": 300, "y": 390, "confidence": 0.95},
+        {"id": 16, "x": 340, "y": 390, "confidence": 0.95},
+        {"id": 20, "x": 340, "y": 390, "confidence": 0.95},
+        {"id": 21, "x": 380, "y": 390, "confidence": 0.95}
+      ],
+      "want": {
+        "left_hip_deg": 180.0,
+        "right_hip_deg": 180.0,
+        "left_knee_deg": 180.0,
+        "right_knee_deg": 180.0,
+        "left_ankle_deg": 90.0,
+        "right_ankle_deg": 90.0,
+        "left_shoulder_deg": 0.0,
+        "right_shoulder_deg": 0.0,
+        "squat_depth_m": 0.45,
+        "symmetry_score": 100.0,
+        "symmetry_valid": true,
+        "ankle_valid": true
+      }
+    },
+    {
+      "name": "deep_squat_below_parallel_halpe26",
+      "topology": "halpe26",
+      "keypoints": [
+        {"id": 5, "x": 300, "y": 220, "confidence": 0.95},
+        {"id": 6, "x": 300, "y": 220, "confidence": 0.95},
+        {"id": 7, "x": 360, "y": 220, "confidence": 0.95},
+        {"id": 8, "x": 360, "y": 220, "confidence": 0.95},
+        {"id": 11, "x": 240, "y": 320, "confidence": 0.95},
+        {"id": 12, "x": 240, "y": 320, "confidence": 0.95},
+        {"id": 13, "x": 340, "y": 300, "confidence": 0.95},
+        {"id": 14, "x": 340, "y": 300, "confidence": 0.95},
+        {"id": 15, "x": 300, "y": 400, "confidence": 0.95},
+        {"id": 16, "x": 300, "y": 400, "confidence": 0.95},
+        {"id": 20, "x": 350, "y": 400, "confidence": 0.95},
+        {"id": 21, "x": 350, "y": 400, "confidence": 0.95}
+      ],
+      "want": {
+        "left_hip_deg": 47.7263,
+        "right_hip_deg": 47.7263,
+        "left_knee_deg": 56.8887,
+        "right_knee_deg": 56.8887,
+        "left_ankle_deg": 68.1986,
+        "right_ankle_deg": 68.1986,
+        "left_shoulder_deg": 120.9638,
+        "right_shoulder_deg": 120.9638,
+        "squat_depth_m": -0.10,
+        "symmetry_score": 100.0,
+        "symmetry_valid": true,
+        "ankle_valid": true
+      }
+    },
+    {
+      "name": "side_view_single_side_occlusion_halpe26",
+      "topology": "halpe26",
+      "keypoints": [
+        {"id": 5, "x": 300, "y": 220, "confidence": 0.95},
+        {"id": 6, "x": 300, "y": 220, "confidence": 0.10},
+        {"id": 7, "x": 360, "y": 220, "confidence": 0.95},
+        {"id": 11, "x": 240, "y": 320, "confidence": 0.95},
+        {"id": 12, "x": 240, "y": 320, "confidence": 0.10},
+        {"id": 13, "x": 340, "y": 300, "confidence": 0.95},
+        {"id": 14, "x": 340, "y": 300, "confidence": 0.10},
+        {"id": 15, "x": 300, "y": 400, "confidence": 0.95},
+        {"id": 20, "x": 350, "y": 400, "confidence": 0.95}
+      ],
+      "want": {
+        "left_hip_deg": 47.7263,
+        "left_knee_deg": 56.8887,
+        "left_ankle_deg": 68.1986,
+        "left_shoulder_deg": 120.9638,
+        "squat_depth_m": -0.10,
+        "symmetry_score": 0.0,
+        "symmetry_valid": false,
+        "ankle_valid": true
+      }
+    },
+    {
+      "name": "legacy_coco17_without_feet",
+      "topology": "coco17",
+      "keypoints": [
+        {"id": 5, "x": 300, "y": 100, "confidence": 0.95},
+        {"id": 6, "x": 340, "y": 100, "confidence": 0.95},
+        {"id": 7, "x": 300, "y": 160, "confidence": 0.95},
+        {"id": 8, "x": 340, "y": 160, "confidence": 0.95},
+        {"id": 11, "x": 300, "y": 210, "confidence": 0.95},
+        {"id": 12, "x": 340, "y": 210, "confidence": 0.95},
+        {"id": 13, "x": 300, "y": 300, "confidence": 0.95},
+        {"id": 14, "x": 340, "y": 300, "confidence": 0.95},
+        {"id": 15, "x": 300, "y": 390, "confidence": 0.95},
+        {"id": 16, "x": 340, "y": 390, "confidence": 0.95}
+      ],
+      "want": {
+        "left_hip_deg": 180.0,
+        "right_hip_deg": 180.0,
+        "left_knee_deg": 180.0,
+        "right_knee_deg": 180.0,
+        "left_ankle_deg": 0.0,
+        "right_ankle_deg": 0.0,
+        "left_shoulder_deg": 0.0,
+        "right_shoulder_deg": 0.0,
+        "squat_depth_m": 0.45,
+        "symmetry_score": 100.0,
+        "symmetry_valid": true,
+        "ankle_valid": false
+      }
+    }
+  ]
+}

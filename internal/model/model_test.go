@@ -155,3 +155,27 @@ func TestSessionReport_JSONRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected decoded report: %+v", decoded)
 	}
 }
+
+func TestPoseResult_TopologyJSONRoundTrip(t *testing.T) {
+	orig := PoseResult{
+		TimestampNS: 42_000_000,
+		Topology:    PoseTopologyHalpe26,
+		Score:       0.94,
+		Keypoints: []Keypoint{
+			{ID: 15, X: 300, Y: 400, Confidence: 0.9},
+			{ID: 20, X: 330, Y: 410, Confidence: 0.85},
+		},
+	}
+
+	raw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal pose result failed: %v", err)
+	}
+	var decoded PoseResult
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal pose result failed: %v", err)
+	}
+	if decoded.Topology != PoseTopologyHalpe26 || len(decoded.Keypoints) != 2 || decoded.Keypoints[1].ID != 20 {
+		t.Fatalf("unexpected decoded pose result: %+v", decoded)
+	}
+}

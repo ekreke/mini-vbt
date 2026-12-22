@@ -1,4 +1,4 @@
-.PHONY: proto proto-lint test test-m1 build build-arm64 replay-data clean
+.PHONY: proto proto-lint test test-m1 test-m2 build build-arm64 replay-data clean
 
 BINARY_NAME := mini-vbt
 BIN_DIR := bin
@@ -15,6 +15,9 @@ test:
 
 test-m1:
 	go test -race -v ./internal/clock ./internal/model ./internal/hal
+
+test-m2:
+	go test -race -v ./internal/vision ./internal/kinematics
 
 build:
 	@mkdir -p $(BIN_DIR)
