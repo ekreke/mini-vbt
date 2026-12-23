@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -118,22 +119,71 @@ func (c TrainingSetConfig) Validate() error {
 	default:
 		return fmt.Errorf("unsupported exercise type %q", c.Exercise)
 	}
-	if c.LoadKg < 0 {
-		return fmt.Errorf("load_kg must be >= 0, got %v", c.LoadKg)
+	if math.IsNaN(c.LoadKg) || math.IsInf(c.LoadKg, 0) || c.LoadKg < 0 {
+		return fmt.Errorf("load_kg must be finite and >= 0, got %v", c.LoadKg)
 	}
-	if c.PlateDiameterM <= 0 || c.PlateDiameterM > 1.0 {
-		return fmt.Errorf("plate_diameter_m must be in (0, 1.0], got %v", c.PlateDiameterM)
+	if math.IsNaN(c.PlateDiameterM) || math.IsInf(c.PlateDiameterM, 0) || c.PlateDiameterM <= 0 || c.PlateDiameterM > 1.0 {
+		return fmt.Errorf("plate_diameter_m must be finite and in (0, 1.0], got %v", c.PlateDiameterM)
 	}
-	if c.TargetMinVelocityMPS < 0 || c.TargetMaxVelocityMPS < 0 {
-		return errors.New("target velocity bounds must be >= 0")
+	if math.IsNaN(c.TargetMinVelocityMPS) || math.IsInf(c.TargetMinVelocityMPS, 0) ||
+		math.IsNaN(c.TargetMaxVelocityMPS) || math.IsInf(c.TargetMaxVelocityMPS, 0) ||
+		c.TargetMinVelocityMPS < 0 || c.TargetMaxVelocityMPS < 0 {
+		return errors.New("target velocity bounds must be finite and >= 0")
 	}
 	if c.TargetMaxVelocityMPS > 0 && c.TargetMinVelocityMPS > c.TargetMaxVelocityMPS {
 		return fmt.Errorf("target_min_velocity_mps (%v) exceeds target_max_velocity_mps (%v)", c.TargetMinVelocityMPS, c.TargetMaxVelocityMPS)
 	}
-	if c.VelocityLossThresholdPct <= 0 || c.VelocityLossThresholdPct > 100 {
-		return fmt.Errorf("velocity_loss_threshold_pct must be in (0, 100], got %v", c.VelocityLossThresholdPct)
+	if math.IsNaN(c.VelocityLossThresholdPct) || math.IsInf(c.VelocityLossThresholdPct, 0) || c.VelocityLossThresholdPct <= 0 || c.VelocityLossThresholdPct > 100 {
+		return fmt.Errorf("velocity_loss_threshold_pct must be finite and in (0, 100], got %v", c.VelocityLossThresholdPct)
 	}
 	return nil
+}
+
+// TrainingSetConfigPatch carries optional fields for atomic partial updates to TrainingSetConfig.
+type TrainingSetConfigPatch struct {
+	Exercise                 *ExerciseType `json:"exercise,omitempty"`
+	CustomExerciseName       *string       `json:"custom_exercise_name,omitempty"`
+	LoadKg                   *float64      `json:"load_kg,omitempty"`
+	PlateDiameterM           *float64      `json:"plate_diameter_m,omitempty"`
+	TargetMinVelocityMPS     *float64      `json:"target_min_velocity_mps,omitempty"`
+	TargetMaxVelocityMPS     *float64      `json:"target_max_velocity_mps,omitempty"`
+	VelocityLossThresholdPct *float64      `json:"velocity_loss_threshold_pct,omitempty"`
+	EnableROM                *bool         `json:"enable_rom,omitempty"`
+}
+
+// Apply merges all non-nil patch fields onto base and validates the resulting configuration.
+func (p TrainingSetConfigPatch) Apply(base TrainingSetConfig) (TrainingSetConfig, error) {
+	cfg := base
+	if p.Exercise != nil {
+		cfg.Exercise = ExerciseType(strings.TrimSpace(string(*p.Exercise)))
+	}
+	if cfg.Exercise != ExerciseCustom {
+		cfg.CustomExerciseName = ""
+	} else if p.CustomExerciseName != nil {
+		cfg.CustomExerciseName = strings.TrimSpace(*p.CustomExerciseName)
+	}
+	if p.LoadKg != nil {
+		cfg.LoadKg = *p.LoadKg
+	}
+	if p.PlateDiameterM != nil {
+		cfg.PlateDiameterM = *p.PlateDiameterM
+	}
+	if p.TargetMinVelocityMPS != nil {
+		cfg.TargetMinVelocityMPS = *p.TargetMinVelocityMPS
+	}
+	if p.TargetMaxVelocityMPS != nil {
+		cfg.TargetMaxVelocityMPS = *p.TargetMaxVelocityMPS
+	}
+	if p.VelocityLossThresholdPct != nil {
+		cfg.VelocityLossThresholdPct = *p.VelocityLossThresholdPct
+	}
+	if p.EnableROM != nil {
+		cfg.EnableROM = *p.EnableROM
+	}
+	if err := cfg.Validate(); err != nil {
+		return TrainingSetConfig{}, err
+	}
+	return cfg, nil
 }
 
 // AppConfig holds runtime configuration for the mini-vbt daemon.
@@ -143,6 +193,7 @@ type AppConfig struct {
 	CameraHeight            int       `json:"camera_height" yaml:"camera_height"`
 	CameraFPS               float64   `json:"camera_fps" yaml:"camera_fps"`
 	ReplayDir               string    `json:"replay_dir" yaml:"replay_dir"`
+	ReplayAnnotationsPath   string    `json:"replay_annotations_path,omitempty" yaml:"replay_annotations_path,omitempty"`
 	GRPCAddr                string    `json:"grpc_addr" yaml:"grpc_addr"`
 	HTTPAddr                string    `json:"http_addr" yaml:"http_addr"`
 	SQLitePath              string    `json:"sqlite_path" yaml:"sqlite_path"`

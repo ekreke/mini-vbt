@@ -235,6 +235,39 @@
         ]
       }
     },
+    "/v1/training/hr": {
+      "post": {
+        "summary": "RecordHRSample ingests an external heart-rate reading for the active session.",
+        "operationId": "TrainingService_RecordHRSample",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1RecordHRSampleResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1RecordHRSampleRequest"
+            }
+          }
+        ],
+        "tags": [
+          "TrainingService"
+        ]
+      }
+    },
     "/v1/training/live": {
       "get": {
         "summary": "GetLiveStatus returns the latest live telemetry snapshot.",
@@ -346,6 +379,39 @@
             "required": false,
             "type": "integer",
             "format": "int32"
+          }
+        ],
+        "tags": [
+          "TrainingService"
+        ]
+      }
+    },
+    "/v1/training/sessions:end": {
+      "post": {
+        "summary": "EndSession finishes the active training session and returns the final report.",
+        "operationId": "TrainingService_EndSession",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1EndSessionResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1EndSessionRequest"
+            }
           }
         ],
         "tags": [
@@ -474,6 +540,27 @@
       },
       "description": "CameraTiltStatus reports static camera pitch/roll estimated from resting IMU gravity."
     },
+    "v1EndSessionRequest": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "expectedSetIndex": {
+          "type": "integer",
+          "format": "int32",
+          "description": "When present, require session_id and match its latest one-based set index."
+        }
+      }
+    },
+    "v1EndSessionResponse": {
+      "type": "object",
+      "properties": {
+        "report": {
+          "$ref": "#/definitions/v1SessionReport"
+        }
+      }
+    },
     "v1ExerciseType": {
       "type": "string",
       "enum": [
@@ -515,6 +602,24 @@
         },
         "adviceText": {
           "type": "string"
+        },
+        "currentHrBpm": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "hrSource": {
+          "type": "string"
+        },
+        "hrIsLive": {
+          "type": "boolean"
+        },
+        "hrAgeSeconds": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "lastVelocityLossPct": {
+          "type": "number",
+          "format": "double"
         }
       }
     },
@@ -717,6 +822,26 @@
       },
       "description": "ROMMeasurement stores joint angle metrics extracted from COCO17 pose estimation."
     },
+    "v1RecordHRSampleRequest": {
+      "type": "object",
+      "properties": {
+        "bpm": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "source": {
+          "type": "string"
+        }
+      }
+    },
+    "v1RecordHRSampleResponse": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        }
+      }
+    },
     "v1RepMetrics": {
       "type": "object",
       "properties": {
@@ -841,6 +966,10 @@
       "properties": {
         "config": {
           "$ref": "#/definitions/v1TrainingSetConfig"
+        },
+        "patch": {
+          "$ref": "#/definitions/v1TrainingSetConfigPatch",
+          "description": "Optional partial config patch applied atomically on top of the current pending config."
         }
       }
     },
@@ -919,6 +1048,11 @@
           "type": "integer",
           "format": "int32",
           "description": "Number of resting IMU samples to average for gravity tilt calibration (default 30)."
+        },
+        "manualPixelsPerMeter": {
+          "type": "number",
+          "format": "double",
+          "description": "Optional explicit manual pixels-per-meter override when automatic plate detection is unavailable."
         }
       }
     },
@@ -931,6 +1065,14 @@
         },
         "tiltStatus": {
           "$ref": "#/definitions/v1CameraTiltStatus"
+        },
+        "scaleCalibrated": {
+          "type": "boolean",
+          "description": "True when pixel-to-meter scaling succeeded (either via plate detection or explicit manual override)."
+        },
+        "scaleSource": {
+          "type": "string",
+          "description": "Calibration source: \"plate_auto\" or \"manual\"."
         }
       }
     },
@@ -942,6 +1084,10 @@
         },
         "config": {
           "$ref": "#/definitions/v1TrainingSetConfig"
+        },
+        "patch": {
+          "$ref": "#/definitions/v1TrainingSetConfigPatch",
+          "description": "Optional partial config patch applied atomically when starting the set."
         }
       }
     },
@@ -966,6 +1112,11 @@
       "properties": {
         "sessionId": {
           "type": "string"
+        },
+        "expectedSetIndex": {
+          "type": "integer",
+          "format": "int32",
+          "description": "When present, require session_id and match its latest one-based set index."
         }
       }
     },
@@ -1025,6 +1176,41 @@
         }
       },
       "description": "TrainingSetConfig configures parameters for a training set."
+    },
+    "v1TrainingSetConfigPatch": {
+      "type": "object",
+      "properties": {
+        "exercise": {
+          "$ref": "#/definitions/v1ExerciseType"
+        },
+        "customExerciseName": {
+          "type": "string"
+        },
+        "loadKg": {
+          "type": "number",
+          "format": "double"
+        },
+        "plateDiameterM": {
+          "type": "number",
+          "format": "double"
+        },
+        "targetMinVelocityMps": {
+          "type": "number",
+          "format": "double"
+        },
+        "targetMaxVelocityMps": {
+          "type": "number",
+          "format": "double"
+        },
+        "velocityLossThresholdPct": {
+          "type": "number",
+          "format": "double"
+        },
+        "enableRom": {
+          "type": "boolean"
+        }
+      },
+      "description": "TrainingSetConfigPatch carries explicitly present fields for atomic partial updates."
     },
     "v1Vec3": {
       "type": "object",

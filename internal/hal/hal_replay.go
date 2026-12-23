@@ -245,6 +245,7 @@ func (r *ReplayCamera) ReadFrame(ctx context.Context, dst *model.Frame) error {
 		return fmt.Errorf("hal: read replay frame %d: %w", r.nextIndex, err)
 	}
 
+	dst.SourceIndex, dst.HasSourceIndex = r.nextIndex, true
 	dst.Seq = r.seq
 	dst.TimestampNS = mediaTS
 	dst.Width = r.meta.Width

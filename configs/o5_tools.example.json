@@ -1,0 +1,188 @@
+{
+  "service": "mini-vbt",
+  "description": "O5 Harness tool manifest for mini-vbt edge VBT & ROM coach on PineaCAM",
+  "foreground": {
+    "mode": "audio"
+  },
+  "transports": {
+    "http_base_url": "http://127.0.0.1:8080/harness/tools",
+    "mcp_url": "http://127.0.0.1:8080/mcp"
+  },
+  "tools": [
+    {
+      "name": "set_config",
+      "description": "设置下一组训练动作、杠铃负荷(kg)、目标速度区间、VL% 停组阈值及是否启用 ROM 评估。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/set_config",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "exercise": {
+            "type": "string",
+            "enum": ["squat", "bench_press", "deadlift", "overhead_press", "custom"]
+          },
+          "custom_exercise_name": {
+            "type": "string"
+          },
+          "load_kg": {
+            "type": "number",
+            "minimum": 0
+          },
+          "plate_diameter_m": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "target_min_velocity_mps": {
+            "type": "number",
+            "minimum": 0
+          },
+          "target_max_velocity_mps": {
+            "type": "number",
+            "minimum": 0
+          },
+          "velocity_loss_threshold_pct": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100
+          },
+          "enable_rom": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "start_set",
+      "description": "开始记录新一组 VBT/ROM 训练（若当前无活跃会话将自动创建新会话）。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/start_set",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "config": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "name": "stop_set",
+      "description": "结束当前正在进行的训练组，原子化落库并返回本组均速、峰速与 VL% 摘要。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/stop_set",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "expected_set_index": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "需同时提供 session_id，组号与当前显示不一致时拒绝操作。"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "end_session",
+      "description": "结束本场训练会话，自动生成对比上周同动作的 Markdown 战报并重置状态。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/end_session",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "expected_set_index": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "需同时提供 session_id，组号与当前显示不一致时拒绝操作。"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_live_status",
+      "description": "查询当前实时速度、有效次数、速度流失率(VL%)、停组预警及最新 ROM 关节活动度。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/get_live_status",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_recovery_advice",
+      "description": "结合上一组速度流失率、已休息时长及可选心率(BPM)计算组间恢复建议与是否可开下一组。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/get_recovery_advice",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "current_hr_bpm": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "export_session_report",
+      "description": "导出指定或当前训练会话的结构化数据与 Markdown 训练战报。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/export_session_report",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "include_markdown": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "query_history",
+      "description": "按动作类型、自定义动作名称与时间窗口检索历史训练组记录。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/query_history",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "exercise": {
+            "type": "string",
+            "enum": ["squat", "bench_press", "deadlift", "overhead_press", "custom"]
+          },
+          "custom_exercise_name": {
+            "type": "string"
+          },
+          "since_unix_sec": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "until_unix_sec": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      }
+    }
+  ]
+}

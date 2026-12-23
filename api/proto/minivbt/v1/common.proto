@@ -49,6 +49,18 @@ message TrainingSetConfig {
   bool enable_rom = 8;
 }
 
+// TrainingSetConfigPatch carries explicitly present fields for atomic partial updates.
+message TrainingSetConfigPatch {
+  optional ExerciseType exercise = 1;
+  optional string custom_exercise_name = 2;
+  optional double load_kg = 3;
+  optional double plate_diameter_m = 4;
+  optional double target_min_velocity_mps = 5;
+  optional double target_max_velocity_mps = 6;
+  optional double velocity_loss_threshold_pct = 7;
+  optional bool enable_rom = 8;
+}
+
 // CameraTiltStatus reports static camera pitch/roll estimated from resting IMU gravity.
 message CameraTiltStatus {
   // Elevation/depression pitch angle in degrees.

@@ -109,13 +109,16 @@ func (f PixelFormat) StrideBytes(width int) int {
 // Frame holds a single raw video frame. Callers may reuse Frame.Data across reads
 // to keep hot-path heap allocations at zero.
 type Frame struct {
-	Seq         uint64
-	TimestampNS int64
-	Width       int
-	Height      int
-	Format      PixelFormat
-	Stride      int
-	Data        []byte
+	// SourceIndex identifies the raw replay frame even when Seek preserves Seq.
+	SourceIndex    int
+	HasSourceIndex bool
+	Seq            uint64
+	TimestampNS    int64
+	Width          int
+	Height         int
+	Format         PixelFormat
+	Stride         int
+	Data           []byte
 }
 
 // PoseTopology identifies the keypoint index schema of a PoseResult.
@@ -347,6 +350,8 @@ func (r ROMMeasurement) HasValid(mask uint32) bool {
 
 // LiveTelemetry represents a real-time frame snapshot emitted by the active session.
 type LiveTelemetry struct {
+	// Revision orders snapshots from one Manager, including transitions back to idle.
+	Revision              uint64          `json:"-"`
 	SessionID             string          `json:"session_id"`
 	SetIndex              int             `json:"set_index"`
 	SetActive             bool            `json:"set_active"`

@@ -19,7 +19,7 @@
 
 ## 里程碑与子任务拆解
 
-### M0：仓库骨架初始化（当前阶段）
+### M0：仓库骨架初始化
 - [x] `M0.1` 在 `/Users/john/dev/ekreke/mini-vbt` 切换至 `develop` 分支
 - [x] `M0.2` 创建 `.gitignore`（忽略 `.agents/skills/` 与大体积回放包），将开发包中的 `pineacam` 与 `maixpy` Skill 复制到 `.agents/skills/`
 - [x] `M0.3` `mkdir -p` 创建全部目录并 `touch` 创建空文件骨架
@@ -60,12 +60,13 @@
 
 ---
 
-### M4：Agent Harness 工具服务与局域网 Web 看板
-- [ ] `M4.1` 实现 `internal/harness/{tools,http_handler,mcp_handler}.go` 与 `configs/o5_tools.example.json`（暴露 `set_config`、`get_live_status`、`get_recovery_advice`、`export_session_report`、`query_history`）
-- [ ] `M4.2` 实现 `internal/server/{router,hub}.go` 与 `web/dist/index.html`（直接注册 Proto 生成的 gRPC + grpc-gateway Handler，`go:embed` 打入单二进制，适配手机浏览器与 Android App WebView）
-- [ ] `M4.3` 实现 `internal/assemble/app.go`（全部方法可导出）与 `cmd/mini-vbt/main.go`（优雅退出与信号处理）
+### M4：Agent Harness 工具服务与局域网 Web 看板（当前阶段）
+- [x] `M4.1` 实现 `internal/harness/{tools,http_handler,mcp_handler}.go` 与 `configs/o5_tools.example.json`（暴露 `set_config`、`get_live_status`、`get_recovery_advice`、`export_session_report`、`query_history` 及会话控制工具）
+- [x] `M4.2` 实现 `internal/server/{router,hub}.go` 与 `web/dist/index.html`（直接注册 Proto 生成的 gRPC + grpc-gateway Handler，`go:embed` 打入单二进制，适配手机浏览器与 Android App WebView）
+- [x] `M4.3` 实现 `internal/assemble/app.go`（全部方法可导出）与 `cmd/mini-vbt/main.go`（优雅退出与信号处理）
+- [ ] `M4.4` 实现训练领域事件与主动提醒基础（纯软件通道）：定义事件类型（`vl_stop_recommended`、`set_completed`、`rest_ready` 等，边沿触发 + 可配冷却去抖）并在 `api/proto/minivbt/v1/` 补充事件消息与订阅 RPC（proto-first），经 `internal/server/hub.go` 推送至 Web 看板（提醒卡片/可选提示音）；`AppConfig` 增加 `alerts` 配置段（总开关、分项开关、冷却时间、播报通道，默认开启 Web 提醒、关闭本地扬声器直写）
 
-**验收标准**：`curl` 模拟 O5 Harness 调用工具接口生效；手机浏览器 / WebView 实时展示速度曲线、杠铃轨迹、ROM 角度与战报卡片。
+**验收标准**：`curl` 模拟 O5 Harness 调用工具接口生效；手机浏览器 / WebView 实时展示速度曲线、杠铃轨迹、ROM 角度与战报卡片；触发 VL% 停组阈值时 Web 看板无需轮询即可收到一次提醒事件且不重复刷屏。
 
 ---
 
@@ -73,8 +74,9 @@
 - [ ] `M5.1` 实现 `internal/hal/{ax_bridge.h,ax_bridge.c,hal_ax620e.go}`，极薄 C 胶水层直调 `libax_engine.so`（`yolo11n_pose` / `yolo11n`）与 `libmaixcam_lib.so`（`ov_os04d10` 120FPS）
 - [ ] `M5.2` 实现 `internal/hal/recorder.go`（一键录包）与 `scripts/deploy_songguo.sh`（不修改板端预装目录）
 - [ ] `M5.3` 松果派真机执行 L2 离线视频回放与 L3 实拍压测，验证 120FPS 稳定性、NPU 延迟、常驻内存 ≤ 45MB 及 `/maixapp/modelbest/run/busy` 锁行为
+- [ ] `M5.4` 实现板端主动语音播报与音频独占协调：抽象播报通道接口（支持 `web` / `local_tts` 等），本地 TTS 复用 `llm.Provider.SynthesizeSpeech` 生成 WAV 并预置离线兜底提示音/固定文案缓存（断网可用）。**音频红线**：板端扬声器播放优先接入 O5 Harness 官方支持的通知/播报扩展通道（由 O5 统一调度扬声器与 AEC 回声消除）；严禁绕过 O5 互斥直接占用声卡，避免提醒声被 O5 麦克风拾取引发误识别/自对话；仅在不与 O5 前台音频冲突的前提下启用本地播放降级方案
 
-**验收标准**：单二进制部署至 `songguo` 稳定运行，常驻内存 ≤ 45MB，零 Python/OpenCV 依赖。
+**验收标准**：单二进制部署至 `songguo` 稳定运行，常驻内存 ≤ 45MB，零 Python/OpenCV 依赖；训练中触发 VL% 停组主动提醒时不抢占 O5 音频设备、不引发 O5 回声误唤醒。
 
 ---
 

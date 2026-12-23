@@ -305,6 +305,107 @@ func (x *TrainingSetConfig) GetEnableRom() bool {
 	return false
 }
 
+// TrainingSetConfigPatch carries explicitly present fields for atomic partial updates.
+type TrainingSetConfigPatch struct {
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	Exercise                 *ExerciseType          `protobuf:"varint,1,opt,name=exercise,proto3,enum=minivbt.v1.ExerciseType,oneof" json:"exercise,omitempty"`
+	CustomExerciseName       *string                `protobuf:"bytes,2,opt,name=custom_exercise_name,json=customExerciseName,proto3,oneof" json:"custom_exercise_name,omitempty"`
+	LoadKg                   *float64               `protobuf:"fixed64,3,opt,name=load_kg,json=loadKg,proto3,oneof" json:"load_kg,omitempty"`
+	PlateDiameterM           *float64               `protobuf:"fixed64,4,opt,name=plate_diameter_m,json=plateDiameterM,proto3,oneof" json:"plate_diameter_m,omitempty"`
+	TargetMinVelocityMps     *float64               `protobuf:"fixed64,5,opt,name=target_min_velocity_mps,json=targetMinVelocityMps,proto3,oneof" json:"target_min_velocity_mps,omitempty"`
+	TargetMaxVelocityMps     *float64               `protobuf:"fixed64,6,opt,name=target_max_velocity_mps,json=targetMaxVelocityMps,proto3,oneof" json:"target_max_velocity_mps,omitempty"`
+	VelocityLossThresholdPct *float64               `protobuf:"fixed64,7,opt,name=velocity_loss_threshold_pct,json=velocityLossThresholdPct,proto3,oneof" json:"velocity_loss_threshold_pct,omitempty"`
+	EnableRom                *bool                  `protobuf:"varint,8,opt,name=enable_rom,json=enableRom,proto3,oneof" json:"enable_rom,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *TrainingSetConfigPatch) Reset() {
+	*x = TrainingSetConfigPatch{}
+	mi := &file_minivbt_v1_common_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TrainingSetConfigPatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TrainingSetConfigPatch) ProtoMessage() {}
+
+func (x *TrainingSetConfigPatch) ProtoReflect() protoreflect.Message {
+	mi := &file_minivbt_v1_common_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TrainingSetConfigPatch.ProtoReflect.Descriptor instead.
+func (*TrainingSetConfigPatch) Descriptor() ([]byte, []int) {
+	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TrainingSetConfigPatch) GetExercise() ExerciseType {
+	if x != nil && x.Exercise != nil {
+		return *x.Exercise
+	}
+	return ExerciseType_EXERCISE_TYPE_UNSPECIFIED
+}
+
+func (x *TrainingSetConfigPatch) GetCustomExerciseName() string {
+	if x != nil && x.CustomExerciseName != nil {
+		return *x.CustomExerciseName
+	}
+	return ""
+}
+
+func (x *TrainingSetConfigPatch) GetLoadKg() float64 {
+	if x != nil && x.LoadKg != nil {
+		return *x.LoadKg
+	}
+	return 0
+}
+
+func (x *TrainingSetConfigPatch) GetPlateDiameterM() float64 {
+	if x != nil && x.PlateDiameterM != nil {
+		return *x.PlateDiameterM
+	}
+	return 0
+}
+
+func (x *TrainingSetConfigPatch) GetTargetMinVelocityMps() float64 {
+	if x != nil && x.TargetMinVelocityMps != nil {
+		return *x.TargetMinVelocityMps
+	}
+	return 0
+}
+
+func (x *TrainingSetConfigPatch) GetTargetMaxVelocityMps() float64 {
+	if x != nil && x.TargetMaxVelocityMps != nil {
+		return *x.TargetMaxVelocityMps
+	}
+	return 0
+}
+
+func (x *TrainingSetConfigPatch) GetVelocityLossThresholdPct() float64 {
+	if x != nil && x.VelocityLossThresholdPct != nil {
+		return *x.VelocityLossThresholdPct
+	}
+	return 0
+}
+
+func (x *TrainingSetConfigPatch) GetEnableRom() bool {
+	if x != nil && x.EnableRom != nil {
+		return *x.EnableRom
+	}
+	return false
+}
+
 // CameraTiltStatus reports static camera pitch/roll estimated from resting IMU gravity.
 type CameraTiltStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -322,7 +423,7 @@ type CameraTiltStatus struct {
 
 func (x *CameraTiltStatus) Reset() {
 	*x = CameraTiltStatus{}
-	mi := &file_minivbt_v1_common_proto_msgTypes[2]
+	mi := &file_minivbt_v1_common_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -334,7 +435,7 @@ func (x *CameraTiltStatus) String() string {
 func (*CameraTiltStatus) ProtoMessage() {}
 
 func (x *CameraTiltStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_common_proto_msgTypes[2]
+	mi := &file_minivbt_v1_common_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -347,7 +448,7 @@ func (x *CameraTiltStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CameraTiltStatus.ProtoReflect.Descriptor instead.
 func (*CameraTiltStatus) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{2}
+	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *CameraTiltStatus) GetPitchDeg() float64 {
@@ -408,7 +509,7 @@ type RepMetrics struct {
 
 func (x *RepMetrics) Reset() {
 	*x = RepMetrics{}
-	mi := &file_minivbt_v1_common_proto_msgTypes[3]
+	mi := &file_minivbt_v1_common_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -420,7 +521,7 @@ func (x *RepMetrics) String() string {
 func (*RepMetrics) ProtoMessage() {}
 
 func (x *RepMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_common_proto_msgTypes[3]
+	mi := &file_minivbt_v1_common_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -433,7 +534,7 @@ func (x *RepMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepMetrics.ProtoReflect.Descriptor instead.
 func (*RepMetrics) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{3}
+	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RepMetrics) GetRepIndex() int32 {
@@ -539,7 +640,7 @@ type ROMMeasurement struct {
 
 func (x *ROMMeasurement) Reset() {
 	*x = ROMMeasurement{}
-	mi := &file_minivbt_v1_common_proto_msgTypes[4]
+	mi := &file_minivbt_v1_common_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -551,7 +652,7 @@ func (x *ROMMeasurement) String() string {
 func (*ROMMeasurement) ProtoMessage() {}
 
 func (x *ROMMeasurement) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_common_proto_msgTypes[4]
+	mi := &file_minivbt_v1_common_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -564,7 +665,7 @@ func (x *ROMMeasurement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ROMMeasurement.ProtoReflect.Descriptor instead.
 func (*ROMMeasurement) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{4}
+	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ROMMeasurement) GetLeftHipDeg() float64 {
@@ -673,7 +774,7 @@ type LiveTelemetry struct {
 
 func (x *LiveTelemetry) Reset() {
 	*x = LiveTelemetry{}
-	mi := &file_minivbt_v1_common_proto_msgTypes[5]
+	mi := &file_minivbt_v1_common_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -685,7 +786,7 @@ func (x *LiveTelemetry) String() string {
 func (*LiveTelemetry) ProtoMessage() {}
 
 func (x *LiveTelemetry) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_common_proto_msgTypes[5]
+	mi := &file_minivbt_v1_common_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -698,7 +799,7 @@ func (x *LiveTelemetry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LiveTelemetry.ProtoReflect.Descriptor instead.
 func (*LiveTelemetry) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{5}
+	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *LiveTelemetry) GetSessionId() string {
@@ -814,7 +915,7 @@ type SetSummary struct {
 
 func (x *SetSummary) Reset() {
 	*x = SetSummary{}
-	mi := &file_minivbt_v1_common_proto_msgTypes[6]
+	mi := &file_minivbt_v1_common_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -826,7 +927,7 @@ func (x *SetSummary) String() string {
 func (*SetSummary) ProtoMessage() {}
 
 func (x *SetSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_common_proto_msgTypes[6]
+	mi := &file_minivbt_v1_common_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -839,7 +940,7 @@ func (x *SetSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetSummary.ProtoReflect.Descriptor instead.
 func (*SetSummary) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{6}
+	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SetSummary) GetSetIndex() int32 {
@@ -945,7 +1046,7 @@ type PeriodComparison struct {
 
 func (x *PeriodComparison) Reset() {
 	*x = PeriodComparison{}
-	mi := &file_minivbt_v1_common_proto_msgTypes[7]
+	mi := &file_minivbt_v1_common_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -957,7 +1058,7 @@ func (x *PeriodComparison) String() string {
 func (*PeriodComparison) ProtoMessage() {}
 
 func (x *PeriodComparison) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_common_proto_msgTypes[7]
+	mi := &file_minivbt_v1_common_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -970,7 +1071,7 @@ func (x *PeriodComparison) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeriodComparison.ProtoReflect.Descriptor instead.
 func (*PeriodComparison) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{7}
+	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *PeriodComparison) GetBaselineLabel() string {
@@ -1041,7 +1142,7 @@ type SessionReport struct {
 
 func (x *SessionReport) Reset() {
 	*x = SessionReport{}
-	mi := &file_minivbt_v1_common_proto_msgTypes[8]
+	mi := &file_minivbt_v1_common_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1053,7 +1154,7 @@ func (x *SessionReport) String() string {
 func (*SessionReport) ProtoMessage() {}
 
 func (x *SessionReport) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_common_proto_msgTypes[8]
+	mi := &file_minivbt_v1_common_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1066,7 +1167,7 @@ func (x *SessionReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionReport.ProtoReflect.Descriptor instead.
 func (*SessionReport) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{8}
+	return file_minivbt_v1_common_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SessionReport) GetSessionId() string {
@@ -1151,7 +1252,26 @@ const file_minivbt_v1_common_proto_rawDesc = "" +
 	"\x17target_max_velocity_mps\x18\x06 \x01(\x01R\x14targetMaxVelocityMps\x12=\n" +
 	"\x1bvelocity_loss_threshold_pct\x18\a \x01(\x01R\x18velocityLossThresholdPct\x12\x1d\n" +
 	"\n" +
-	"enable_rom\x18\b \x01(\bR\tenableRom\"\xa3\x01\n" +
+	"enable_rom\x18\b \x01(\bR\tenableRom\"\xe5\x04\n" +
+	"\x16TrainingSetConfigPatch\x129\n" +
+	"\bexercise\x18\x01 \x01(\x0e2\x18.minivbt.v1.ExerciseTypeH\x00R\bexercise\x88\x01\x01\x125\n" +
+	"\x14custom_exercise_name\x18\x02 \x01(\tH\x01R\x12customExerciseName\x88\x01\x01\x12\x1c\n" +
+	"\aload_kg\x18\x03 \x01(\x01H\x02R\x06loadKg\x88\x01\x01\x12-\n" +
+	"\x10plate_diameter_m\x18\x04 \x01(\x01H\x03R\x0eplateDiameterM\x88\x01\x01\x12:\n" +
+	"\x17target_min_velocity_mps\x18\x05 \x01(\x01H\x04R\x14targetMinVelocityMps\x88\x01\x01\x12:\n" +
+	"\x17target_max_velocity_mps\x18\x06 \x01(\x01H\x05R\x14targetMaxVelocityMps\x88\x01\x01\x12B\n" +
+	"\x1bvelocity_loss_threshold_pct\x18\a \x01(\x01H\x06R\x18velocityLossThresholdPct\x88\x01\x01\x12\"\n" +
+	"\n" +
+	"enable_rom\x18\b \x01(\bH\aR\tenableRom\x88\x01\x01B\v\n" +
+	"\t_exerciseB\x17\n" +
+	"\x15_custom_exercise_nameB\n" +
+	"\n" +
+	"\b_load_kgB\x13\n" +
+	"\x11_plate_diameter_mB\x1a\n" +
+	"\x18_target_min_velocity_mpsB\x1a\n" +
+	"\x18_target_max_velocity_mpsB\x1e\n" +
+	"\x1c_velocity_loss_threshold_pctB\r\n" +
+	"\v_enable_rom\"\xa3\x01\n" +
 	"\x10CameraTiltStatus\x12\x1b\n" +
 	"\tpitch_deg\x18\x01 \x01(\x01R\bpitchDeg\x12\x19\n" +
 	"\broll_deg\x18\x02 \x01(\x01R\arollDeg\x12-\n" +
@@ -1275,36 +1395,38 @@ func file_minivbt_v1_common_proto_rawDescGZIP() []byte {
 }
 
 var file_minivbt_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_minivbt_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_minivbt_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_minivbt_v1_common_proto_goTypes = []any{
-	(ExerciseType)(0),         // 0: minivbt.v1.ExerciseType
-	(RepPhase)(0),             // 1: minivbt.v1.RepPhase
-	(*Vec3)(nil),              // 2: minivbt.v1.Vec3
-	(*TrainingSetConfig)(nil), // 3: minivbt.v1.TrainingSetConfig
-	(*CameraTiltStatus)(nil),  // 4: minivbt.v1.CameraTiltStatus
-	(*RepMetrics)(nil),        // 5: minivbt.v1.RepMetrics
-	(*ROMMeasurement)(nil),    // 6: minivbt.v1.ROMMeasurement
-	(*LiveTelemetry)(nil),     // 7: minivbt.v1.LiveTelemetry
-	(*SetSummary)(nil),        // 8: minivbt.v1.SetSummary
-	(*PeriodComparison)(nil),  // 9: minivbt.v1.PeriodComparison
-	(*SessionReport)(nil),     // 10: minivbt.v1.SessionReport
+	(ExerciseType)(0),              // 0: minivbt.v1.ExerciseType
+	(RepPhase)(0),                  // 1: minivbt.v1.RepPhase
+	(*Vec3)(nil),                   // 2: minivbt.v1.Vec3
+	(*TrainingSetConfig)(nil),      // 3: minivbt.v1.TrainingSetConfig
+	(*TrainingSetConfigPatch)(nil), // 4: minivbt.v1.TrainingSetConfigPatch
+	(*CameraTiltStatus)(nil),       // 5: minivbt.v1.CameraTiltStatus
+	(*RepMetrics)(nil),             // 6: minivbt.v1.RepMetrics
+	(*ROMMeasurement)(nil),         // 7: minivbt.v1.ROMMeasurement
+	(*LiveTelemetry)(nil),          // 8: minivbt.v1.LiveTelemetry
+	(*SetSummary)(nil),             // 9: minivbt.v1.SetSummary
+	(*PeriodComparison)(nil),       // 10: minivbt.v1.PeriodComparison
+	(*SessionReport)(nil),          // 11: minivbt.v1.SessionReport
 }
 var file_minivbt_v1_common_proto_depIdxs = []int32{
 	0,  // 0: minivbt.v1.TrainingSetConfig.exercise:type_name -> minivbt.v1.ExerciseType
-	2,  // 1: minivbt.v1.RepMetrics.bar_path:type_name -> minivbt.v1.Vec3
-	1,  // 2: minivbt.v1.LiveTelemetry.phase:type_name -> minivbt.v1.RepPhase
-	2,  // 3: minivbt.v1.LiveTelemetry.barbell_position:type_name -> minivbt.v1.Vec3
-	6,  // 4: minivbt.v1.LiveTelemetry.latest_rom:type_name -> minivbt.v1.ROMMeasurement
-	0,  // 5: minivbt.v1.SetSummary.exercise:type_name -> minivbt.v1.ExerciseType
-	5,  // 6: minivbt.v1.SetSummary.reps:type_name -> minivbt.v1.RepMetrics
-	8,  // 7: minivbt.v1.SessionReport.sets:type_name -> minivbt.v1.SetSummary
-	6,  // 8: minivbt.v1.SessionReport.rom_records:type_name -> minivbt.v1.ROMMeasurement
-	9,  // 9: minivbt.v1.SessionReport.comparison:type_name -> minivbt.v1.PeriodComparison
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	0,  // 1: minivbt.v1.TrainingSetConfigPatch.exercise:type_name -> minivbt.v1.ExerciseType
+	2,  // 2: minivbt.v1.RepMetrics.bar_path:type_name -> minivbt.v1.Vec3
+	1,  // 3: minivbt.v1.LiveTelemetry.phase:type_name -> minivbt.v1.RepPhase
+	2,  // 4: minivbt.v1.LiveTelemetry.barbell_position:type_name -> minivbt.v1.Vec3
+	7,  // 5: minivbt.v1.LiveTelemetry.latest_rom:type_name -> minivbt.v1.ROMMeasurement
+	0,  // 6: minivbt.v1.SetSummary.exercise:type_name -> minivbt.v1.ExerciseType
+	6,  // 7: minivbt.v1.SetSummary.reps:type_name -> minivbt.v1.RepMetrics
+	9,  // 8: minivbt.v1.SessionReport.sets:type_name -> minivbt.v1.SetSummary
+	7,  // 9: minivbt.v1.SessionReport.rom_records:type_name -> minivbt.v1.ROMMeasurement
+	10, // 10: minivbt.v1.SessionReport.comparison:type_name -> minivbt.v1.PeriodComparison
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_minivbt_v1_common_proto_init() }
@@ -1312,13 +1434,14 @@ func file_minivbt_v1_common_proto_init() {
 	if File_minivbt_v1_common_proto != nil {
 		return
 	}
+	file_minivbt_v1_common_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_minivbt_v1_common_proto_rawDesc), len(file_minivbt_v1_common_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

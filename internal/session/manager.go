@@ -30,7 +30,25 @@ var (
 	ErrSetStopping = errors.New("session: training set is currently stopping")
 	// ErrNoActiveSet indicates StopSet was called when no set is running.
 	ErrNoActiveSet = errors.New("session: no active training set")
+	// ErrInvalidSessionID indicates a reserved or malformed session ID (such as "current").
+	ErrInvalidSessionID = errors.New("session: session_id is reserved or invalid")
+	// ErrInvalidTrainingConfig indicates a training set configuration or patch failed validation.
+	ErrInvalidTrainingConfig = errors.New("session: invalid training config")
+	// ErrInvalidSetTarget signals an incomplete or malformed guard.
+	ErrInvalidSetTarget = errors.New("session: expected_set_index requires a session_id and a positive set index")
+	// ErrSetMismatch signals a stale command from an earlier set.
+	ErrSetMismatch = errors.New("session: requested set is no longer current")
 )
+
+// ReservedCurrentSessionAlias is reserved by report export APIs to refer to the active session.
+const ReservedCurrentSessionAlias = "current"
+
+func validateRequestedSessionID(sessionID string) error {
+	if strings.EqualFold(strings.TrimSpace(sessionID), ReservedCurrentSessionAlias) {
+		return fmt.Errorf("%w: %q is reserved for active session lookup", ErrInvalidSessionID, ReservedCurrentSessionAlias)
+	}
+	return nil
+}
 
 const defaultROMSaveIntervalNS = int64(250 * time.Millisecond)
 
@@ -110,6 +128,7 @@ type Manager struct {
 	sessionStartUnix int64
 
 	pendingCfg   model.TrainingSetConfig
+	cfgVersion   uint64
 	activeSetCfg model.TrainingSetConfig
 	vbtEngine    *kinematics.VBTEngine
 	setIndex     int
@@ -119,6 +138,8 @@ type Manager struct {
 	lastSet      *model.SetSummary
 	lastSetEndN  int64
 
+	frameEpoch        FrameEpoch
+	revision          uint64
 	latestTelemetry   model.LiveTelemetry
 	latestROM         *model.ROMMeasurement
 	lastROMSaveNS     int64
@@ -142,6 +163,7 @@ func NewManager(store storage.Store, opts ...ManagerOption) (*Manager, error) {
 		clk:               clock.NewMonotonicClock(),
 		wallNow:           time.Now,
 		state:             stateIdle,
+		revision:          1,
 		pendingCfg:        cfg,
 		vbtEngine:         kinematics.NewVBTEngine(cfg, kinematics.DefaultVBTEngineConfig()),
 		romSaveIntervalNS: defaultROMSaveIntervalNS,
@@ -161,13 +183,38 @@ func NewManager(store storage.Store, opts ...ManagerOption) (*Manager, error) {
 	return m, nil
 }
 
+// FrameEpoch binds one capture and its asynchronous results to a lifecycle state.
+type FrameEpoch uint64
+
+// FrameEpoch returns the token to capture before reading a camera frame.
+func (m *Manager) FrameEpoch() FrameEpoch {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.frameEpoch
+}
+
+// Even a failed transition invalidates work begun before or during it.
+func (m *Manager) transitionLocked(next sessionState) {
+	m.state = next
+	m.frameEpoch++
+	m.revision++
+}
+
+func (m *Manager) acceptsFrameLocked(epoch FrameEpoch) bool {
+	return epoch == m.frameEpoch && (m.state == stateIdle || m.state == stateSessionActive || m.state == stateSetActive)
+}
+
 // StartSession opens a new training session and persists its header row in SQLite.
 // It rejects overwriting an already active session or running training set.
 func (m *Manager) StartSession(ctx context.Context, sessionID string) (string, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if err := validateRequestedSessionID(sessionID); err != nil {
+		return "", err
+	}
 	m.mu.Lock()
 	switch m.state {
 	case stateIdle:
-		m.state = stateSessionStarting
+		m.transitionLocked(stateSessionStarting)
 	case stateSetActive, stateSetStopping:
 		m.mu.Unlock()
 		return "", ErrSetAlreadyActive
@@ -193,7 +240,7 @@ func (m *Manager) StartSession(ctx context.Context, sessionID string) (string, e
 	}); err != nil {
 		m.mu.Lock()
 		if m.state == stateSessionStarting {
-			m.state = stateIdle
+			m.transitionLocked(stateIdle)
 		}
 		m.mu.Unlock()
 		return "", err
@@ -201,7 +248,7 @@ func (m *Manager) StartSession(ctx context.Context, sessionID string) (string, e
 
 	m.mu.Lock()
 	m.initSessionStateLocked(sessionID, nowNS, nowUnix)
-	m.state = stateSessionActive
+	m.transitionLocked(stateSessionActive)
 	m.mu.Unlock()
 
 	return sessionID, nil
@@ -210,16 +257,39 @@ func (m *Manager) StartSession(ctx context.Context, sessionID string) (string, e
 // SetConfig validates and stores the pending configuration for subsequent training sets.
 // While a set is active or stopping, activeSetCfg and the running VBTEngine remain immutable.
 func (m *Manager) SetConfig(cfg model.TrainingSetConfig) error {
+	if cfg.Exercise != model.ExerciseCustom {
+		cfg.CustomExerciseName = ""
+	} else {
+		cfg.CustomExerciseName = strings.TrimSpace(cfg.CustomExerciseName)
+	}
 	if err := cfg.Validate(); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrInvalidTrainingConfig, err)
 	}
 	m.mu.Lock()
 	m.pendingCfg = cfg
+	m.cfgVersion++
 	if m.state != stateSetActive && m.state != stateSetStopping && m.state != stateSessionEnding {
 		m.vbtEngine.Reset(cfg)
 	}
 	m.mu.Unlock()
 	return nil
+}
+
+// PatchConfig atomically merges patch onto the current pending configuration under the Manager lock,
+// preventing concurrent partial updates from overwriting each other.
+func (m *Manager) PatchConfig(patch model.TrainingSetConfigPatch) (model.TrainingSetConfig, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nextCfg, err := patch.Apply(m.pendingCfg)
+	if err != nil {
+		return model.TrainingSetConfig{}, fmt.Errorf("%w: %v", ErrInvalidTrainingConfig, err)
+	}
+	m.pendingCfg = nextCfg
+	m.cfgVersion++
+	if m.state != stateSetActive && m.state != stateSetStopping && m.state != stateSessionEnding {
+		m.vbtEngine.Reset(nextCfg)
+	}
+	return m.pendingCfg, nil
 }
 
 // Config returns the pending TrainingSetConfig used for the next training set.
@@ -239,18 +309,66 @@ func (m *Manager) ActiveSetConfig() (model.TrainingSetConfig, bool) {
 	return model.TrainingSetConfig{}, false
 }
 
+// EffectiveEnableROM reports whether ROM pose processing is currently enabled, prioritizing the
+// immutable active set configuration while a set is running or stopping.
+func (m *Manager) EffectiveEnableROM() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.state == stateSetActive || m.state == stateSetStopping {
+		return m.activeSetCfg.EnableROM
+	}
+	return m.pendingCfg.EnableROM
+}
+
 // StartSet begins recording a new training set, auto-creating a session when idle.
 func (m *Manager) StartSet(ctx context.Context, sessionID string, cfg *model.TrainingSetConfig) (string, int, int64, error) {
+	return m.startSetInternal(ctx, sessionID, cfg, nil)
+}
+
+// StartSetWithPatch begins recording a new training set while atomically applying patch onto
+// the current pending configuration under the Manager mutex.
+func (m *Manager) StartSetWithPatch(ctx context.Context, sessionID string, patch *model.TrainingSetConfigPatch) (string, int, int64, error) {
+	return m.startSetInternal(ctx, sessionID, nil, patch)
+}
+
+func (m *Manager) startSetInternal(ctx context.Context, sessionID string, cfg *model.TrainingSetConfig, patch *model.TrainingSetConfigPatch) (string, int, int64, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if err := validateRequestedSessionID(sessionID); err != nil {
+		return "", 0, 0, err
+	}
 	if cfg != nil {
-		if err := cfg.Validate(); err != nil {
-			return "", 0, 0, err
+		c := *cfg
+		if c.Exercise != model.ExerciseCustom {
+			c.CustomExerciseName = ""
+		} else {
+			c.CustomExerciseName = strings.TrimSpace(c.CustomExerciseName)
 		}
+		if err := c.Validate(); err != nil {
+			return "", 0, 0, fmt.Errorf("%w: %v", ErrInvalidTrainingConfig, err)
+		}
+		cfg = &c
 	}
 
 	m.mu.Lock()
 	switch m.state {
 	case stateIdle:
-		m.state = stateSessionStarting
+		var frozenCfg model.TrainingSetConfig
+		switch {
+		case cfg != nil:
+			frozenCfg = *cfg
+		case patch != nil:
+			applied, err := patch.Apply(m.pendingCfg)
+			if err != nil {
+				m.mu.Unlock()
+				return "", 0, 0, fmt.Errorf("%w: %v", ErrInvalidTrainingConfig, err)
+			}
+			frozenCfg = applied
+		default:
+			frozenCfg = m.pendingCfg
+		}
+		startCfgVer := m.cfgVersion
+		explicitChange := cfg != nil || patch != nil
+		m.transitionLocked(stateSessionStarting)
 		m.mu.Unlock()
 
 		sessStartNS := m.clk.NowNS()
@@ -266,7 +384,7 @@ func (m *Manager) StartSet(ctx context.Context, sessionID string, cfg *model.Tra
 		}); err != nil {
 			m.mu.Lock()
 			if m.state == stateSessionStarting {
-				m.state = stateIdle
+				m.transitionLocked(stateIdle)
 			}
 			m.mu.Unlock()
 			return "", 0, 0, err
@@ -277,17 +395,35 @@ func (m *Manager) StartSet(ctx context.Context, sessionID string, cfg *model.Tra
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.initSessionStateLocked(newSessionID, sessStartNS, sessStartUnix)
-		return m.activateSetLocked(cfg, setStartNS, setStartUnix)
+		// Activate the pre-validated frozen snapshot directly so concurrent pendingCfg
+		// changes during CreateSession can never fail activation and leave an orphan session.
+		syncPending := explicitChange && m.cfgVersion == startCfgVer
+		return m.activateSetLocked(frozenCfg, syncPending, setStartNS, setStartUnix)
 
 	case stateSessionActive:
 		if sessionID != "" && sessionID != m.sessionID {
 			m.mu.Unlock()
 			return "", 0, 0, ErrSessionMismatch
 		}
+		var nextCfg model.TrainingSetConfig
+		switch {
+		case cfg != nil:
+			nextCfg = *cfg
+		case patch != nil:
+			applied, err := patch.Apply(m.pendingCfg)
+			if err != nil {
+				m.mu.Unlock()
+				return "", 0, 0, fmt.Errorf("%w: %v", ErrInvalidTrainingConfig, err)
+			}
+			nextCfg = applied
+		default:
+			nextCfg = m.pendingCfg
+		}
+		explicitChange := cfg != nil || patch != nil
 		setStartNS := m.clk.NowNS()
 		setStartUnix := m.wallNow().UTC().Unix()
 		defer m.mu.Unlock()
-		return m.activateSetLocked(cfg, setStartNS, setStartUnix)
+		return m.activateSetLocked(nextCfg, explicitChange, setStartNS, setStartUnix)
 
 	case stateSetActive:
 		m.mu.Unlock()
@@ -307,13 +443,34 @@ func (m *Manager) ProcessTrackSample(sample vision.TrackSample, cameraFPS float6
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	rep := m.processTrackLocked(sample, cameraFPS)
+	return rep, m.liveTelemetrySnapshotLocked()
+}
+
+// ProcessFrameTrack rejects a stale detection before it reaches the VBT engine.
+func (m *Manager) ProcessFrameTrack(epoch FrameEpoch, sample vision.TrackSample, fps float64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.acceptsFrameLocked(epoch) {
+		return false
+	}
+	m.processTrackLocked(sample, fps)
+	return true
+}
+
+func (m *Manager) processTrackLocked(sample vision.TrackSample, cameraFPS float64) *model.RepMetrics {
+	m.revision++
 	if m.state != stateSetActive {
 		m.latestTelemetry.CameraFPS = cameraFPS
 		m.latestTelemetry.TimestampNS = sample.TimestampNS
-		return nil, cloneTelemetry(m.latestTelemetry)
+		return nil
 	}
 
 	rep, st := m.vbtEngine.Update(sample)
+	var latestROM *model.ROMMeasurement
+	if m.activeSetCfg.EnableROM {
+		latestROM = cloneROM(m.latestROM)
+	}
 	m.latestTelemetry = model.LiveTelemetry{
 		SessionID:             m.sessionID,
 		SetIndex:              m.setIndex,
@@ -325,16 +482,25 @@ func (m *Manager) ProcessTrackSample(sample vision.TrackSample, cameraFPS float6
 		VelocityLossPct:       st.VelocityLossPct,
 		StopRecommended:       st.StopRecommended,
 		BarbellPosition:       st.BarbellPosition,
-		LatestROM:             cloneROM(m.latestROM),
+		LatestROM:             latestROM,
 		CameraFPS:             cameraFPS,
 		TimestampNS:           st.TimestampNS,
 	}
-	return rep, cloneTelemetry(m.latestTelemetry)
+	return rep
 }
 
 // ProcessROM updates live ROM telemetry and throttles persistence into rom_records
 // while preserving per-metric validity flags.
 func (m *Manager) ProcessROM(ctx context.Context, romRes kinematics.ROMResult) error {
+	return m.processROM(ctx, nil, romRes)
+}
+
+// ProcessFrameROM validates ownership before accepting an in-flight database write.
+func (m *Manager) ProcessFrameROM(ctx context.Context, epoch FrameEpoch, romRes kinematics.ROMResult) error {
+	return m.processROM(ctx, &epoch, romRes)
+}
+
+func (m *Manager) processROM(ctx context.Context, epoch *FrameEpoch, romRes kinematics.ROMResult) error {
 	validMask := romRes.Valid.Mask()
 	if validMask == 0 {
 		validMask = romRes.Measurement.ValidMask
@@ -347,11 +513,24 @@ func (m *Manager) ProcessROM(ctx context.Context, romRes kinematics.ROMResult) e
 	rom.ValidMask = validMask
 
 	m.mu.Lock()
+	if epoch != nil && !m.acceptsFrameLocked(*epoch) {
+		m.mu.Unlock()
+		return nil
+	}
 	sessionID := m.sessionID
 	canPersistState := m.state == stateSessionActive || m.state == stateSetActive
 	enableROM := m.pendingCfg.EnableROM
-	if m.state == stateSetActive {
+	if m.state == stateSetActive || m.state == stateSetStopping {
 		enableROM = m.activeSetCfg.EnableROM
+	}
+	m.revision++
+	if !enableROM {
+		if m.state == stateSetActive || m.state == stateSetStopping {
+			m.latestROM = nil
+			m.latestTelemetry.LatestROM = nil
+		}
+		m.mu.Unlock()
+		return nil
 	}
 	romCopy := rom
 	m.latestROM = &romCopy
@@ -424,16 +603,47 @@ func (m *Manager) RecordHRSample(ctx context.Context, bpm int, source string) er
 	return nil
 }
 
+// checkTargetLocked keeps legacy requests without an index compatible. During rest
+// setIndex still identifies the last completed set and guards session closure.
+func (m *Manager) checkTargetLocked(id string, index *int32) error {
+	if index != nil && (id == "" || *index < 1) {
+		return ErrInvalidSetTarget
+	}
+	if id != "" && m.sessionID != "" && id != m.sessionID {
+		return ErrSessionMismatch
+	}
+	if index != nil && m.sessionID != "" && int(*index) != m.setIndex {
+		return ErrSetMismatch
+	}
+	return nil
+}
+
 // StopSet flushes any finalized lockout repetition, summarizes the set using its immutable
 // start-time config snapshot, and persists it atomically.
 func (m *Manager) StopSet(ctx context.Context) (*model.SetSummary, error) {
+	return m.StopSetForSession(ctx, "")
+}
+
+// StopSetForSession behaves like StopSet while atomically validating expectedSessionID (when non-empty)
+// under the Manager mutex to eliminate TOCTOU races across concurrent session transitions.
+func (m *Manager) StopSetForSession(ctx context.Context, expectedSessionID string) (*model.SetSummary, error) {
+	return m.StopSetForTarget(ctx, expectedSessionID, nil)
+}
+
+// StopSetForTarget checks the displayed session and set before changing state.
+func (m *Manager) StopSetForTarget(ctx context.Context, expectedSessionID string, index *int32) (*model.SetSummary, error) {
+	expectedSessionID = strings.TrimSpace(expectedSessionID)
 	nowNS := m.clk.NowNS()
 	nowUnix := m.wallNow().UTC().Unix()
 
 	m.mu.Lock()
+	if err := m.checkTargetLocked(expectedSessionID, index); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
 	switch m.state {
 	case stateSetActive:
-		m.state = stateSetStopping
+		m.transitionLocked(stateSetStopping)
 	case stateSetStopping:
 		m.mu.Unlock()
 		return nil, ErrSetStopping
@@ -456,7 +666,7 @@ func (m *Manager) StopSet(ctx context.Context) (*model.SetSummary, error) {
 	if err := m.store.SaveSet(ctx, sessionID, setStartUnix, nowUnix, summary); err != nil {
 		m.mu.Lock()
 		if m.state == stateSetStopping {
-			m.state = stateSetActive
+			m.transitionLocked(stateSetActive)
 		}
 		m.mu.Unlock()
 		return nil, err
@@ -464,7 +674,7 @@ func (m *Manager) StopSet(ctx context.Context) (*model.SetSummary, error) {
 
 	m.mu.Lock()
 	m.applyCompletedSetLocked(summary, nowNS)
-	m.state = stateSessionActive
+	m.transitionLocked(stateSessionActive)
 	m.mu.Unlock()
 
 	return &summary, nil
@@ -474,13 +684,45 @@ func (m *Manager) StopSet(ctx context.Context) (*model.SetSummary, error) {
 func (m *Manager) LiveStatus() model.LiveTelemetry {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return cloneTelemetry(m.latestTelemetry)
+	return m.liveTelemetrySnapshotLocked()
+}
+
+// LiveStatusForSession returns the current LiveTelemetry snapshot, failing with ErrSessionMismatch
+// when expectedSessionID is non-empty and does not match the active session (including when idle).
+func (m *Manager) LiveStatusForSession(expectedSessionID string) (model.LiveTelemetry, error) {
+	expectedSessionID = strings.TrimSpace(expectedSessionID)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if expectedSessionID != "" && m.sessionID != expectedSessionID {
+		return model.LiveTelemetry{}, ErrSessionMismatch
+	}
+	return m.liveTelemetrySnapshotLocked(), nil
+}
+
+func (m *Manager) liveTelemetrySnapshotLocked() model.LiveTelemetry {
+	snap := cloneTelemetry(m.latestTelemetry)
+	snap.Revision = m.revision
+	if (m.state == stateSetActive || m.state == stateSetStopping) && !m.activeSetCfg.EnableROM {
+		snap.LatestROM = nil
+	}
+	return snap
 }
 
 // GetRecoveryAdvice computes inter-set recovery readiness using the last completed set,
 // elapsed rest duration, and optional heart-rate reading (explicit or stored Fitbit Air samples).
 func (m *Manager) GetRecoveryAdvice(ctx context.Context, currentHRBPM int) (*model.RecoveryAdvice, error) {
+	return m.GetRecoveryAdviceForSession(ctx, "", currentHRBPM)
+}
+
+// GetRecoveryAdviceForSession behaves like GetRecoveryAdvice while atomically validating
+// expectedSessionID (when non-empty) against the active session.
+func (m *Manager) GetRecoveryAdviceForSession(ctx context.Context, expectedSessionID string, currentHRBPM int) (*model.RecoveryAdvice, error) {
+	expectedSessionID = strings.TrimSpace(expectedSessionID)
 	m.mu.RLock()
+	if expectedSessionID != "" && m.sessionID != expectedSessionID {
+		m.mu.RUnlock()
+		return nil, ErrSessionMismatch
+	}
 	in := m.buildRecoveryInputLocked(currentHRBPM)
 	m.mu.RUnlock()
 	return m.advisor.Advise(ctx, in)
@@ -508,6 +750,18 @@ func (m *Manager) QueryHistory(ctx context.Context, filter storage.HistoryFilter
 // EndSession finishes any active set, persists final recovery/report summaries, clears runtime
 // session state back to idle, and returns the SessionReport.
 func (m *Manager) EndSession(ctx context.Context) (*model.SessionReport, error) {
+	return m.EndSessionForSession(ctx, "")
+}
+
+// EndSessionForSession behaves like EndSession while atomically validating expectedSessionID
+// (when non-empty) under the Manager mutex.
+func (m *Manager) EndSessionForSession(ctx context.Context, expectedSessionID string) (*model.SessionReport, error) {
+	return m.EndSessionForTarget(ctx, expectedSessionID, nil)
+}
+
+// EndSessionForTarget checks the displayed session and set before changing state.
+func (m *Manager) EndSessionForTarget(ctx context.Context, expectedSessionID string, index *int32) (*model.SessionReport, error) {
+	expectedSessionID = strings.TrimSpace(expectedSessionID)
 	setEndNS := m.clk.NowNS()
 	setEndUnix := m.wallNow().UTC().Unix()
 
@@ -519,15 +773,19 @@ func (m *Manager) EndSession(ctx context.Context) (*model.SessionReport, error) 
 	)
 
 	m.mu.Lock()
+	if err := m.checkTargetLocked(expectedSessionID, index); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
 	switch m.state {
 	case stateIdle:
 		m.mu.Unlock()
 		return nil, ErrNoActiveSession
 	case stateSessionActive:
-		m.state = stateSessionEnding
+		m.transitionLocked(stateSessionEnding)
 		sessionID = m.sessionID
 	case stateSetActive:
-		m.state = stateSessionEnding
+		m.transitionLocked(stateSessionEnding)
 		needSaveSet = true
 		sessionID = m.sessionID
 		setStartUnix = m.setStartU
@@ -544,7 +802,7 @@ func (m *Manager) EndSession(ctx context.Context) (*model.SessionReport, error) 
 		if err := m.store.SaveSet(ctx, sessionID, setStartUnix, setEndUnix, setSummary); err != nil {
 			m.mu.Lock()
 			if m.state == stateSessionEnding {
-				m.state = stateSetActive
+				m.transitionLocked(stateSetActive)
 			}
 			m.mu.Unlock()
 			return nil, err
@@ -558,7 +816,7 @@ func (m *Manager) EndSession(ctx context.Context) (*model.SessionReport, error) 
 	if err := m.waitInflightWrites(ctx); err != nil {
 		m.mu.Lock()
 		if m.state == stateSessionEnding {
-			m.state = stateSessionActive
+			m.transitionLocked(stateSessionActive)
 		}
 		m.mu.Unlock()
 		return nil, err
@@ -587,7 +845,7 @@ func (m *Manager) EndSession(ctx context.Context) (*model.SessionReport, error) 
 	if err != nil {
 		m.mu.Lock()
 		if m.state == stateSessionEnding {
-			m.state = stateSessionActive
+			m.transitionLocked(stateSessionActive)
 		}
 		m.mu.Unlock()
 		return nil, err
@@ -595,7 +853,7 @@ func (m *Manager) EndSession(ctx context.Context) (*model.SessionReport, error) 
 	if err := m.store.EndSession(ctx, sessionID, nowNS, nowUnix, adviceText, report.MarkdownSummary); err != nil {
 		m.mu.Lock()
 		if m.state == stateSessionEnding {
-			m.state = stateSessionActive
+			m.transitionLocked(stateSessionActive)
 		}
 		m.mu.Unlock()
 		return nil, err
@@ -662,7 +920,7 @@ func (m *Manager) initSessionStateLocked(sessionID string, nowNS, nowUnix int64)
 }
 
 func (m *Manager) resetSessionStateLocked() {
-	m.state = stateIdle
+	m.transitionLocked(stateIdle)
 	m.sessionID = ""
 	m.sessionStartNS = 0
 	m.sessionStartUnix = 0
@@ -684,30 +942,32 @@ func (m *Manager) resetSessionStateLocked() {
 	}
 }
 
-func (m *Manager) activateSetLocked(cfg *model.TrainingSetConfig, nowNS, nowUnix int64) (string, int, int64, error) {
-	nextCfg := m.pendingCfg
-	if cfg != nil {
-		nextCfg = *cfg
+func (m *Manager) activateSetLocked(nextCfg model.TrainingSetConfig, syncPending bool, nowNS, nowUnix int64) (string, int, int64, error) {
+	if syncPending {
 		m.pendingCfg = nextCfg
+		m.cfgVersion++
 	}
 	m.activeSetCfg = nextCfg
 	m.vbtEngine.Reset(nextCfg)
 	m.setIndex++
-	m.state = stateSetActive
+	m.transitionLocked(stateSetActive)
 	m.setStartNS = nowNS
 	m.setStartU = nowUnix
+	// Clear cached ROM from any prior set so stale ROM metrics never bleed into a new set.
+	m.latestROM = nil
 	m.latestTelemetry = model.LiveTelemetry{
 		SessionID:   m.sessionID,
 		SetIndex:    m.setIndex,
 		SetActive:   true,
 		Phase:       model.PhaseIdle,
-		LatestROM:   cloneROM(m.latestROM),
+		LatestROM:   nil,
 		TimestampNS: nowNS,
 	}
 	return m.sessionID, m.setIndex, nowNS, nil
 }
 
 func (m *Manager) applyCompletedSetLocked(summary model.SetSummary, nowNS int64) {
+	m.revision++
 	m.completed++
 	summaryCopy := summary
 	m.lastSet = &summaryCopy

@@ -375,6 +375,7 @@ func TestManager_ConcurrentStopSetAndRetryOnSaveError(t *testing.T) {
 		t.Fatalf("StartSet failed: %v", err)
 	}
 	feedSyntheticSquatSet(t, mgr, clk, []float64{0.85})
+	firstEpoch := mgr.FrameEpoch()
 
 	var (
 		wg   sync.WaitGroup
@@ -420,13 +421,28 @@ func TestManager_ConcurrentStopSetAndRetryOnSaveError(t *testing.T) {
 	if _, idx2, _, err := mgr.StartSet(ctx, "sess-concurrent", &cfg); err != nil || idx2 != 2 {
 		t.Fatalf("StartSet 2 failed: idx=%d err=%v", idx2, err)
 	}
+	assertRejected := func(old FrameEpoch) {
+		t.Helper()
+		before := mgr.LiveStatus()
+		if mgr.ProcessFrameTrack(old, vision.TrackSample{TimestampNS: 123}, 10) {
+			t.Fatal("old detection accepted")
+		}
+		if err := mgr.ProcessFrameROM(ctx, old, kinematics.ROMResult{Measurement: model.ROMMeasurement{ValidMask: 1, TimestampNS: 123}}); err != nil {
+			t.Fatal(err)
+		}
+		if before != mgr.LiveStatus() {
+			t.Fatal("stale frame modified active set")
+		}
+	}
+	assertRejected(firstEpoch)
 	feedSyntheticSquatSet(t, mgr, clk, []float64{0.82})
-
+	secondEpoch := mgr.FrameEpoch()
 	failNext.Store(true)
 	if _, err := mgr.StopSet(ctx); err == nil {
 		t.Fatalf("expected StopSet 2 to fail on simulated DB error")
 	}
 	failNext.Store(false)
+	assertRejected(secondEpoch)
 	sum2, err := mgr.StopSet(ctx)
 	if err != nil || sum2.SetIndex != 2 || sum2.EffectiveReps != 1 {
 		t.Fatalf("expected retry StopSet 2 to succeed with 1 rep, got sum=%+v err=%v", sum2, err)
@@ -1246,6 +1262,67 @@ func TestReporter_ZeroEffectiveRepsAndZeroVolumeBaseline(t *testing.T) {
 	})
 }
 
+func TestManager_ConcurrentPatchConfigNoLostUpdatesAndReservedCurrentID(t *testing.T) {
+	ctx := context.Background()
+	store, err := storage.NewSQLiteStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLiteStore failed: %v", err)
+	}
+	defer store.Close()
+
+	mgr, err := NewManager(store)
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	// Reserved "current" session ID must be rejected across both StartSession and StartSet.
+	if _, err := mgr.StartSession(ctx, "current"); !errors.Is(err, ErrInvalidSessionID) {
+		t.Fatalf("StartSession('current') expected ErrInvalidSessionID, got %v", err)
+	}
+	if _, _, _, err := mgr.StartSet(ctx, "CURRENT", nil); !errors.Is(err, ErrInvalidSessionID) {
+		t.Fatalf("StartSet('CURRENT') expected ErrInvalidSessionID, got %v", err)
+	}
+
+	// Concurrent partial patches touching disjoint fields must not overwrite each other.
+	load := 107.5
+	disableROM := false
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if _, err := mgr.PatchConfig(model.TrainingSetConfigPatch{LoadKg: &load}); err != nil {
+			t.Errorf("PatchConfig load failed: %v", err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if _, err := mgr.PatchConfig(model.TrainingSetConfigPatch{EnableROM: &disableROM}); err != nil {
+			t.Errorf("PatchConfig enable_rom failed: %v", err)
+		}
+	}()
+	wg.Wait()
+
+	got := mgr.Config()
+	if got.LoadKg != 107.5 || got.EnableROM != false {
+		t.Fatalf("concurrent PatchConfig lost an update: %+v", got)
+	}
+
+	// Active set with EnableROM=true must keep EffectiveEnableROM() == true even when next set disables ROM.
+	enableROM := true
+	if _, _, _, err := mgr.StartSetWithPatch(ctx, "sess-rom-iso", &model.TrainingSetConfigPatch{EnableROM: &enableROM}); err != nil {
+		t.Fatalf("StartSetWithPatch failed: %v", err)
+	}
+	if _, err := mgr.PatchConfig(model.TrainingSetConfigPatch{EnableROM: &disableROM}); err != nil {
+		t.Fatalf("mid-set PatchConfig failed: %v", err)
+	}
+	if !mgr.EffectiveEnableROM() {
+		t.Fatalf("expected EffectiveEnableROM() to remain true for active set")
+	}
+	if mgr.Config().EnableROM {
+		t.Fatalf("expected pending Config().EnableROM to be false for next set")
+	}
+}
+
 func TestCustomNameValidationBeforeSessionCreation(t *testing.T) {
 	ctx := context.Background()
 	db, err := storage.NewSQLiteStore(ctx, ":memory:")
@@ -1282,5 +1359,177 @@ func TestCustomNameValidationBeforeSessionCreation(t *testing.T) {
 	sets, err := mgr.QueryHistory(ctx, storage.HistoryFilter{Exercise: model.ExerciseCustom, CustomExerciseName: "Barbell Row"})
 	if err != nil || len(sets) != 1 || sets[0].CustomExerciseName != "Barbell Row" {
 		t.Fatalf("history: %+v, %v", sets, err)
+	}
+}
+
+type createSessionHookStore struct {
+	storage.Store
+	onCreate func(ctx context.Context, rec storage.SessionRecord) error
+}
+
+func (s *createSessionHookStore) CreateSession(ctx context.Context, rec storage.SessionRecord) error {
+	if s.onCreate != nil {
+		if err := s.onCreate(ctx, rec); err != nil {
+			return err
+		}
+	}
+	return s.Store.CreateSession(ctx, rec)
+}
+
+func TestManager_StartSetWithPatchConcurrentConfigChangeDoesNotLeakSession(t *testing.T) {
+	ctx := context.Background()
+	baseStore, err := storage.NewSQLiteStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLiteStore failed: %v", err)
+	}
+	defer baseStore.Close()
+
+	enteredCreate := make(chan struct{})
+	releaseCreate := make(chan struct{})
+	hooked := &createSessionHookStore{
+		Store: baseStore,
+		onCreate: func(_ context.Context, _ storage.SessionRecord) error {
+			close(enteredCreate)
+			<-releaseCreate
+			return nil
+		},
+	}
+
+	mgr, err := NewManager(hooked)
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+	initCfg := model.DefaultTrainingSetConfig()
+	initCfg.TargetMinVelocityMPS = 0.50
+	initCfg.TargetMaxVelocityMPS = 0.75
+	if err := mgr.SetConfig(initCfg); err != nil {
+		t.Fatalf("SetConfig failed: %v", err)
+	}
+
+	// Request A starts a set with TargetMinVelocityMPS=0.70 (valid against 0.75).
+	minV := 0.70
+	type startRes struct {
+		sid string
+		idx int
+		err error
+	}
+	resCh := make(chan startRes, 1)
+	go func() {
+		sid, idx, _, sErr := mgr.StartSetWithPatch(ctx, "sess-frozen", &model.TrainingSetConfigPatch{
+			TargetMinVelocityMPS: &minV,
+		})
+		resCh <- startRes{sid: sid, idx: idx, err: sErr}
+	}()
+
+	<-enteredCreate
+	// While CreateSession is in flight, Request B lowers pending TargetMaxVelocityMPS to 0.60.
+	maxV := 0.60
+	if _, err := mgr.PatchConfig(model.TrainingSetConfigPatch{TargetMaxVelocityMPS: &maxV}); err != nil {
+		t.Fatalf("concurrent PatchConfig failed: %v", err)
+	}
+	close(releaseCreate)
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("StartSetWithPatch must succeed with pre-validated frozen snapshot, got err=%v", res.err)
+	}
+	if res.sid != "sess-frozen" || res.idx != 1 {
+		t.Fatalf("unexpected start result: sid=%q idx=%d", res.sid, res.idx)
+	}
+	activeCfg, ok := mgr.ActiveSetConfig()
+	if !ok {
+		t.Fatalf("expected active set to be running")
+	}
+	if activeCfg.TargetMinVelocityMPS != 0.70 || activeCfg.TargetMaxVelocityMPS != 0.75 {
+		t.Fatalf("active set config should use frozen 0.70~0.75 snapshot, got %+v", activeCfg)
+	}
+	// Concurrent update from Request B must be preserved in pendingCfg for subsequent sets.
+	if got := mgr.Config(); got.TargetMaxVelocityMPS != 0.60 {
+		t.Fatalf("pendingCfg lost concurrent TargetMaxVelocityMPS=0.60 update: %+v", got)
+	}
+
+	// Invalid StartSetWithPatch must wrap ErrInvalidTrainingConfig and keep session clean.
+	negLoad := -5.0
+	if _, _, _, err := mgr.StartSetWithPatch(ctx, "sess-frozen", &model.TrainingSetConfigPatch{LoadKg: &negLoad}); err == nil {
+		t.Fatalf("expected error while set active or invalid load")
+	}
+	if _, err := mgr.StopSet(ctx); err != nil {
+		t.Fatalf("StopSet failed: %v", err)
+	}
+	if _, _, _, err := mgr.StartSetWithPatch(ctx, "sess-frozen", &model.TrainingSetConfigPatch{LoadKg: &negLoad}); !errors.Is(err, ErrInvalidTrainingConfig) {
+		t.Fatalf("StartSetWithPatch(load=-5) expected ErrInvalidTrainingConfig, got %v", err)
+	}
+}
+
+func TestManager_ROMClearedWhenNextSetDisablesROM(t *testing.T) {
+	ctx := context.Background()
+	store, err := storage.NewSQLiteStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLiteStore failed: %v", err)
+	}
+	defer store.Close()
+
+	clk := clock.NewFakeClock(1_000_000)
+	mgr, err := NewManager(store, WithClock(clk))
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	enableROM := true
+	if _, _, _, err := mgr.StartSetWithPatch(ctx, "sess-rom-clear", &model.TrainingSetConfigPatch{EnableROM: &enableROM}); err != nil {
+		t.Fatalf("StartSet 1 failed: %v", err)
+	}
+	if err := mgr.ProcessROM(ctx, kinematics.ROMResult{
+		Measurement: model.ROMMeasurement{
+			LeftKneeDeg:   75.0,
+			RightKneeDeg:  76.0,
+			SquatDepthM:   -0.06,
+			SymmetryScore: 95.0,
+			TimestampNS:   clk.NowNS(),
+		},
+		Valid: kinematics.ROMValidity{LeftKnee: true, RightKnee: true, SquatDepth: true, Symmetry: true},
+	}); err != nil {
+		t.Fatalf("ProcessROM set 1 failed: %v", err)
+	}
+	if mgr.LiveStatus().LatestROM == nil {
+		t.Fatalf("expected non-nil LatestROM during set 1")
+	}
+	if _, err := mgr.StopSet(ctx); err != nil {
+		t.Fatalf("StopSet 1 failed: %v", err)
+	}
+
+	// Start set 2 with EnableROM=false; cached ROM from set 1 must be cleared immediately and stay nil.
+	disableROM := false
+	if _, _, _, err := mgr.StartSetWithPatch(ctx, "sess-rom-clear", &model.TrainingSetConfigPatch{EnableROM: &disableROM}); err != nil {
+		t.Fatalf("StartSet 2 failed: %v", err)
+	}
+	if tel := mgr.LiveStatus(); tel.LatestROM != nil {
+		t.Fatalf("expected LatestROM=nil right after starting ROM-disabled set 2, got %+v", tel.LatestROM)
+	}
+
+	clk.Advance(33 * time.Millisecond)
+	_, tel := mgr.ProcessTrackSample(vision.TrackSample{
+		TimestampNS: clk.NowNS(),
+		TrackID:     1,
+		Valid:       true,
+		Locked:      true,
+		PositionM:   model.Vec3{Z: -0.1},
+	}, 30)
+	if tel.LatestROM != nil {
+		t.Fatalf("expected ProcessTrackSample telemetry LatestROM=nil when ROM disabled, got %+v", tel.LatestROM)
+	}
+
+	// Even if ProcessROM is invoked while set 2 has EnableROM=false, it must not leak into LiveStatus.
+	if err := mgr.ProcessROM(ctx, kinematics.ROMResult{
+		Measurement: model.ROMMeasurement{
+			LeftKneeDeg: 80.0,
+			TimestampNS: clk.NowNS(),
+		},
+		Valid: kinematics.ROMValidity{LeftKnee: true},
+	}); err != nil {
+		t.Fatalf("ProcessROM during disabled set failed: %v", err)
+	}
+	if got := mgr.LiveStatus(); got.LatestROM != nil {
+		t.Fatalf("expected LiveStatus.LatestROM=nil when ROM disabled, got %+v", got.LatestROM)
 	}
 }

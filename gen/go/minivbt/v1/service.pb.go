@@ -23,8 +23,10 @@ const (
 )
 
 type SetConfigRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Config        *TrainingSetConfig     `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Config *TrainingSetConfig     `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	// Optional partial config patch applied atomically on top of the current pending config.
+	Patch         *TrainingSetConfigPatch `protobuf:"bytes,2,opt,name=patch,proto3" json:"patch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -62,6 +64,13 @@ func (*SetConfigRequest) Descriptor() ([]byte, []int) {
 func (x *SetConfigRequest) GetConfig() *TrainingSetConfig {
 	if x != nil {
 		return x.Config
+	}
+	return nil
+}
+
+func (x *SetConfigRequest) GetPatch() *TrainingSetConfigPatch {
+	if x != nil {
+		return x.Patch
 	}
 	return nil
 }
@@ -111,9 +120,11 @@ func (x *SetConfigResponse) GetConfig() *TrainingSetConfig {
 }
 
 type StartSetRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Config        *TrainingSetConfig     `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Config    *TrainingSetConfig     `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	// Optional partial config patch applied atomically when starting the set.
+	Patch         *TrainingSetConfigPatch `protobuf:"bytes,3,opt,name=patch,proto3" json:"patch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -158,6 +169,13 @@ func (x *StartSetRequest) GetSessionId() string {
 func (x *StartSetRequest) GetConfig() *TrainingSetConfig {
 	if x != nil {
 		return x.Config
+	}
+	return nil
+}
+
+func (x *StartSetRequest) GetPatch() *TrainingSetConfigPatch {
+	if x != nil {
+		return x.Patch
 	}
 	return nil
 }
@@ -223,10 +241,12 @@ func (x *StartSetResponse) GetStartedAtNs() int64 {
 }
 
 type StopSetRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// When present, require session_id and match its latest one-based set index.
+	ExpectedSetIndex *int32 `protobuf:"varint,2,opt,name=expected_set_index,json=expectedSetIndex,proto3,oneof" json:"expected_set_index,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *StopSetRequest) Reset() {
@@ -264,6 +284,13 @@ func (x *StopSetRequest) GetSessionId() string {
 		return x.SessionId
 	}
 	return ""
+}
+
+func (x *StopSetRequest) GetExpectedSetIndex() int32 {
+	if x != nil && x.ExpectedSetIndex != nil {
+		return *x.ExpectedSetIndex
+	}
+	return 0
 }
 
 type StopSetResponse struct {
@@ -310,6 +337,199 @@ func (x *StopSetResponse) GetSummary() *SetSummary {
 	return nil
 }
 
+type EndSessionRequest struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// When present, require session_id and match its latest one-based set index.
+	ExpectedSetIndex *int32 `protobuf:"varint,2,opt,name=expected_set_index,json=expectedSetIndex,proto3,oneof" json:"expected_set_index,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *EndSessionRequest) Reset() {
+	*x = EndSessionRequest{}
+	mi := &file_minivbt_v1_service_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndSessionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndSessionRequest) ProtoMessage() {}
+
+func (x *EndSessionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_minivbt_v1_service_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndSessionRequest.ProtoReflect.Descriptor instead.
+func (*EndSessionRequest) Descriptor() ([]byte, []int) {
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *EndSessionRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *EndSessionRequest) GetExpectedSetIndex() int32 {
+	if x != nil && x.ExpectedSetIndex != nil {
+		return *x.ExpectedSetIndex
+	}
+	return 0
+}
+
+type EndSessionResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Report        *SessionReport         `protobuf:"bytes,1,opt,name=report,proto3" json:"report,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndSessionResponse) Reset() {
+	*x = EndSessionResponse{}
+	mi := &file_minivbt_v1_service_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndSessionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndSessionResponse) ProtoMessage() {}
+
+func (x *EndSessionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_minivbt_v1_service_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndSessionResponse.ProtoReflect.Descriptor instead.
+func (*EndSessionResponse) Descriptor() ([]byte, []int) {
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *EndSessionResponse) GetReport() *SessionReport {
+	if x != nil {
+		return x.Report
+	}
+	return nil
+}
+
+type RecordHRSampleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Bpm           int32                  `protobuf:"varint,1,opt,name=bpm,proto3" json:"bpm,omitempty"`
+	Source        string                 `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordHRSampleRequest) Reset() {
+	*x = RecordHRSampleRequest{}
+	mi := &file_minivbt_v1_service_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordHRSampleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordHRSampleRequest) ProtoMessage() {}
+
+func (x *RecordHRSampleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_minivbt_v1_service_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordHRSampleRequest.ProtoReflect.Descriptor instead.
+func (*RecordHRSampleRequest) Descriptor() ([]byte, []int) {
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *RecordHRSampleRequest) GetBpm() int32 {
+	if x != nil {
+		return x.Bpm
+	}
+	return 0
+}
+
+func (x *RecordHRSampleRequest) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+type RecordHRSampleResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Accepted      bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordHRSampleResponse) Reset() {
+	*x = RecordHRSampleResponse{}
+	mi := &file_minivbt_v1_service_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordHRSampleResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordHRSampleResponse) ProtoMessage() {}
+
+func (x *RecordHRSampleResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_minivbt_v1_service_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordHRSampleResponse.ProtoReflect.Descriptor instead.
+func (*RecordHRSampleResponse) Descriptor() ([]byte, []int) {
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *RecordHRSampleResponse) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
 type GetLiveStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -319,7 +539,7 @@ type GetLiveStatusRequest struct {
 
 func (x *GetLiveStatusRequest) Reset() {
 	*x = GetLiveStatusRequest{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[6]
+	mi := &file_minivbt_v1_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -331,7 +551,7 @@ func (x *GetLiveStatusRequest) String() string {
 func (*GetLiveStatusRequest) ProtoMessage() {}
 
 func (x *GetLiveStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[6]
+	mi := &file_minivbt_v1_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -344,7 +564,7 @@ func (x *GetLiveStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLiveStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetLiveStatusRequest) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{6}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetLiveStatusRequest) GetSessionId() string {
@@ -363,7 +583,7 @@ type GetLiveStatusResponse struct {
 
 func (x *GetLiveStatusResponse) Reset() {
 	*x = GetLiveStatusResponse{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[7]
+	mi := &file_minivbt_v1_service_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -375,7 +595,7 @@ func (x *GetLiveStatusResponse) String() string {
 func (*GetLiveStatusResponse) ProtoMessage() {}
 
 func (x *GetLiveStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[7]
+	mi := &file_minivbt_v1_service_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -388,7 +608,7 @@ func (x *GetLiveStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLiveStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetLiveStatusResponse) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{7}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GetLiveStatusResponse) GetTelemetry() *LiveTelemetry {
@@ -409,7 +629,7 @@ type StreamLiveTelemetryRequest struct {
 
 func (x *StreamLiveTelemetryRequest) Reset() {
 	*x = StreamLiveTelemetryRequest{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[8]
+	mi := &file_minivbt_v1_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -421,7 +641,7 @@ func (x *StreamLiveTelemetryRequest) String() string {
 func (*StreamLiveTelemetryRequest) ProtoMessage() {}
 
 func (x *StreamLiveTelemetryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[8]
+	mi := &file_minivbt_v1_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -434,7 +654,7 @@ func (x *StreamLiveTelemetryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamLiveTelemetryRequest.ProtoReflect.Descriptor instead.
 func (*StreamLiveTelemetryRequest) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{8}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *StreamLiveTelemetryRequest) GetSessionId() string {
@@ -460,7 +680,7 @@ type StreamLiveTelemetryResponse struct {
 
 func (x *StreamLiveTelemetryResponse) Reset() {
 	*x = StreamLiveTelemetryResponse{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[9]
+	mi := &file_minivbt_v1_service_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -472,7 +692,7 @@ func (x *StreamLiveTelemetryResponse) String() string {
 func (*StreamLiveTelemetryResponse) ProtoMessage() {}
 
 func (x *StreamLiveTelemetryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[9]
+	mi := &file_minivbt_v1_service_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -485,7 +705,7 @@ func (x *StreamLiveTelemetryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamLiveTelemetryResponse.ProtoReflect.Descriptor instead.
 func (*StreamLiveTelemetryResponse) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{9}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *StreamLiveTelemetryResponse) GetTelemetry() *LiveTelemetry {
@@ -506,7 +726,7 @@ type GetRecoveryAdviceRequest struct {
 
 func (x *GetRecoveryAdviceRequest) Reset() {
 	*x = GetRecoveryAdviceRequest{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[10]
+	mi := &file_minivbt_v1_service_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -518,7 +738,7 @@ func (x *GetRecoveryAdviceRequest) String() string {
 func (*GetRecoveryAdviceRequest) ProtoMessage() {}
 
 func (x *GetRecoveryAdviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[10]
+	mi := &file_minivbt_v1_service_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -531,7 +751,7 @@ func (x *GetRecoveryAdviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRecoveryAdviceRequest.ProtoReflect.Descriptor instead.
 func (*GetRecoveryAdviceRequest) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{10}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *GetRecoveryAdviceRequest) GetSessionId() string {
@@ -553,13 +773,18 @@ type GetRecoveryAdviceResponse struct {
 	RecommendedRestSeconds int32                  `protobuf:"varint,1,opt,name=recommended_rest_seconds,json=recommendedRestSeconds,proto3" json:"recommended_rest_seconds,omitempty"`
 	ReadyForNextSet        bool                   `protobuf:"varint,2,opt,name=ready_for_next_set,json=readyForNextSet,proto3" json:"ready_for_next_set,omitempty"`
 	AdviceText             string                 `protobuf:"bytes,3,opt,name=advice_text,json=adviceText,proto3" json:"advice_text,omitempty"`
+	CurrentHrBpm           int32                  `protobuf:"varint,4,opt,name=current_hr_bpm,json=currentHrBpm,proto3" json:"current_hr_bpm,omitempty"`
+	HrSource               string                 `protobuf:"bytes,5,opt,name=hr_source,json=hrSource,proto3" json:"hr_source,omitempty"`
+	HrIsLive               bool                   `protobuf:"varint,6,opt,name=hr_is_live,json=hrIsLive,proto3" json:"hr_is_live,omitempty"`
+	HrAgeSeconds           int32                  `protobuf:"varint,7,opt,name=hr_age_seconds,json=hrAgeSeconds,proto3" json:"hr_age_seconds,omitempty"`
+	LastVelocityLossPct    float64                `protobuf:"fixed64,8,opt,name=last_velocity_loss_pct,json=lastVelocityLossPct,proto3" json:"last_velocity_loss_pct,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
 
 func (x *GetRecoveryAdviceResponse) Reset() {
 	*x = GetRecoveryAdviceResponse{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[11]
+	mi := &file_minivbt_v1_service_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -571,7 +796,7 @@ func (x *GetRecoveryAdviceResponse) String() string {
 func (*GetRecoveryAdviceResponse) ProtoMessage() {}
 
 func (x *GetRecoveryAdviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[11]
+	mi := &file_minivbt_v1_service_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -584,7 +809,7 @@ func (x *GetRecoveryAdviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRecoveryAdviceResponse.ProtoReflect.Descriptor instead.
 func (*GetRecoveryAdviceResponse) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{11}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GetRecoveryAdviceResponse) GetRecommendedRestSeconds() int32 {
@@ -608,6 +833,41 @@ func (x *GetRecoveryAdviceResponse) GetAdviceText() string {
 	return ""
 }
 
+func (x *GetRecoveryAdviceResponse) GetCurrentHrBpm() int32 {
+	if x != nil {
+		return x.CurrentHrBpm
+	}
+	return 0
+}
+
+func (x *GetRecoveryAdviceResponse) GetHrSource() string {
+	if x != nil {
+		return x.HrSource
+	}
+	return ""
+}
+
+func (x *GetRecoveryAdviceResponse) GetHrIsLive() bool {
+	if x != nil {
+		return x.HrIsLive
+	}
+	return false
+}
+
+func (x *GetRecoveryAdviceResponse) GetHrAgeSeconds() int32 {
+	if x != nil {
+		return x.HrAgeSeconds
+	}
+	return 0
+}
+
+func (x *GetRecoveryAdviceResponse) GetLastVelocityLossPct() float64 {
+	if x != nil {
+		return x.LastVelocityLossPct
+	}
+	return 0
+}
+
 type ExportSessionReportRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	SessionId       string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
@@ -618,7 +878,7 @@ type ExportSessionReportRequest struct {
 
 func (x *ExportSessionReportRequest) Reset() {
 	*x = ExportSessionReportRequest{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[12]
+	mi := &file_minivbt_v1_service_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -630,7 +890,7 @@ func (x *ExportSessionReportRequest) String() string {
 func (*ExportSessionReportRequest) ProtoMessage() {}
 
 func (x *ExportSessionReportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[12]
+	mi := &file_minivbt_v1_service_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -643,7 +903,7 @@ func (x *ExportSessionReportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportSessionReportRequest.ProtoReflect.Descriptor instead.
 func (*ExportSessionReportRequest) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{12}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ExportSessionReportRequest) GetSessionId() string {
@@ -669,7 +929,7 @@ type ExportSessionReportResponse struct {
 
 func (x *ExportSessionReportResponse) Reset() {
 	*x = ExportSessionReportResponse{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[13]
+	mi := &file_minivbt_v1_service_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -681,7 +941,7 @@ func (x *ExportSessionReportResponse) String() string {
 func (*ExportSessionReportResponse) ProtoMessage() {}
 
 func (x *ExportSessionReportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[13]
+	mi := &file_minivbt_v1_service_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -694,7 +954,7 @@ func (x *ExportSessionReportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportSessionReportResponse.ProtoReflect.Descriptor instead.
 func (*ExportSessionReportResponse) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{13}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ExportSessionReportResponse) GetReport() *SessionReport {
@@ -717,7 +977,7 @@ type QueryHistoryRequest struct {
 
 func (x *QueryHistoryRequest) Reset() {
 	*x = QueryHistoryRequest{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[14]
+	mi := &file_minivbt_v1_service_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -729,7 +989,7 @@ func (x *QueryHistoryRequest) String() string {
 func (*QueryHistoryRequest) ProtoMessage() {}
 
 func (x *QueryHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[14]
+	mi := &file_minivbt_v1_service_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -742,7 +1002,7 @@ func (x *QueryHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryHistoryRequest.ProtoReflect.Descriptor instead.
 func (*QueryHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{14}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *QueryHistoryRequest) GetExercise() ExerciseType {
@@ -782,7 +1042,7 @@ type QueryHistoryResponse struct {
 
 func (x *QueryHistoryResponse) Reset() {
 	*x = QueryHistoryResponse{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[15]
+	mi := &file_minivbt_v1_service_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -794,7 +1054,7 @@ func (x *QueryHistoryResponse) String() string {
 func (*QueryHistoryResponse) ProtoMessage() {}
 
 func (x *QueryHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[15]
+	mi := &file_minivbt_v1_service_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -807,7 +1067,7 @@ func (x *QueryHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryHistoryResponse.ProtoReflect.Descriptor instead.
 func (*QueryHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{15}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *QueryHistoryResponse) GetSets() []*SetSummary {
@@ -825,7 +1085,7 @@ type HealthRequest struct {
 
 func (x *HealthRequest) Reset() {
 	*x = HealthRequest{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[16]
+	mi := &file_minivbt_v1_service_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -837,7 +1097,7 @@ func (x *HealthRequest) String() string {
 func (*HealthRequest) ProtoMessage() {}
 
 func (x *HealthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[16]
+	mi := &file_minivbt_v1_service_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -850,7 +1110,7 @@ func (x *HealthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthRequest.ProtoReflect.Descriptor instead.
 func (*HealthRequest) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{16}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{20}
 }
 
 type HealthResponse struct {
@@ -867,7 +1127,7 @@ type HealthResponse struct {
 
 func (x *HealthResponse) Reset() {
 	*x = HealthResponse{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[17]
+	mi := &file_minivbt_v1_service_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -879,7 +1139,7 @@ func (x *HealthResponse) String() string {
 func (*HealthResponse) ProtoMessage() {}
 
 func (x *HealthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[17]
+	mi := &file_minivbt_v1_service_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -892,7 +1152,7 @@ func (x *HealthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthResponse.ProtoReflect.Descriptor instead.
 func (*HealthResponse) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{17}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *HealthResponse) GetStatus() string {
@@ -924,7 +1184,7 @@ type GetSystemStatusRequest struct {
 
 func (x *GetSystemStatusRequest) Reset() {
 	*x = GetSystemStatusRequest{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[18]
+	mi := &file_minivbt_v1_service_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -936,7 +1196,7 @@ func (x *GetSystemStatusRequest) String() string {
 func (*GetSystemStatusRequest) ProtoMessage() {}
 
 func (x *GetSystemStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[18]
+	mi := &file_minivbt_v1_service_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -949,7 +1209,7 @@ func (x *GetSystemStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSystemStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetSystemStatusRequest) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{18}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{22}
 }
 
 type GetSystemStatusResponse struct {
@@ -966,7 +1226,7 @@ type GetSystemStatusResponse struct {
 
 func (x *GetSystemStatusResponse) Reset() {
 	*x = GetSystemStatusResponse{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[19]
+	mi := &file_minivbt_v1_service_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -978,7 +1238,7 @@ func (x *GetSystemStatusResponse) String() string {
 func (*GetSystemStatusResponse) ProtoMessage() {}
 
 func (x *GetSystemStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[19]
+	mi := &file_minivbt_v1_service_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -991,7 +1251,7 @@ func (x *GetSystemStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSystemStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetSystemStatusResponse) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{19}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GetSystemStatusResponse) GetHalMode() string {
@@ -1042,13 +1302,15 @@ type StartCalibrationRequest struct {
 	PlateDiameterM float64 `protobuf:"fixed64,1,opt,name=plate_diameter_m,json=plateDiameterM,proto3" json:"plate_diameter_m,omitempty"`
 	// Number of resting IMU samples to average for gravity tilt calibration (default 30).
 	ImuSampleCount int32 `protobuf:"varint,2,opt,name=imu_sample_count,json=imuSampleCount,proto3" json:"imu_sample_count,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Optional explicit manual pixels-per-meter override when automatic plate detection is unavailable.
+	ManualPixelsPerMeter float64 `protobuf:"fixed64,3,opt,name=manual_pixels_per_meter,json=manualPixelsPerMeter,proto3" json:"manual_pixels_per_meter,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *StartCalibrationRequest) Reset() {
 	*x = StartCalibrationRequest{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[20]
+	mi := &file_minivbt_v1_service_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1060,7 +1322,7 @@ func (x *StartCalibrationRequest) String() string {
 func (*StartCalibrationRequest) ProtoMessage() {}
 
 func (x *StartCalibrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[20]
+	mi := &file_minivbt_v1_service_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1073,7 +1335,7 @@ func (x *StartCalibrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartCalibrationRequest.ProtoReflect.Descriptor instead.
 func (*StartCalibrationRequest) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{20}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *StartCalibrationRequest) GetPlateDiameterM() float64 {
@@ -1090,17 +1352,28 @@ func (x *StartCalibrationRequest) GetImuSampleCount() int32 {
 	return 0
 }
 
+func (x *StartCalibrationRequest) GetManualPixelsPerMeter() float64 {
+	if x != nil {
+		return x.ManualPixelsPerMeter
+	}
+	return 0
+}
+
 type StartCalibrationResponse struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	PixelsPerMeter float64                `protobuf:"fixed64,1,opt,name=pixels_per_meter,json=pixelsPerMeter,proto3" json:"pixels_per_meter,omitempty"`
 	TiltStatus     *CameraTiltStatus      `protobuf:"bytes,2,opt,name=tilt_status,json=tiltStatus,proto3" json:"tilt_status,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// True when pixel-to-meter scaling succeeded (either via plate detection or explicit manual override).
+	ScaleCalibrated bool `protobuf:"varint,3,opt,name=scale_calibrated,json=scaleCalibrated,proto3" json:"scale_calibrated,omitempty"`
+	// Calibration source: "plate_auto" or "manual".
+	ScaleSource   string `protobuf:"bytes,4,opt,name=scale_source,json=scaleSource,proto3" json:"scale_source,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StartCalibrationResponse) Reset() {
 	*x = StartCalibrationResponse{}
-	mi := &file_minivbt_v1_service_proto_msgTypes[21]
+	mi := &file_minivbt_v1_service_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1112,7 +1385,7 @@ func (x *StartCalibrationResponse) String() string {
 func (*StartCalibrationResponse) ProtoMessage() {}
 
 func (x *StartCalibrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_minivbt_v1_service_proto_msgTypes[21]
+	mi := &file_minivbt_v1_service_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1125,7 +1398,7 @@ func (x *StartCalibrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartCalibrationResponse.ProtoReflect.Descriptor instead.
 func (*StartCalibrationResponse) Descriptor() ([]byte, []int) {
-	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{21}
+	return file_minivbt_v1_service_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *StartCalibrationResponse) GetPixelsPerMeter() float64 {
@@ -1142,30 +1415,60 @@ func (x *StartCalibrationResponse) GetTiltStatus() *CameraTiltStatus {
 	return nil
 }
 
+func (x *StartCalibrationResponse) GetScaleCalibrated() bool {
+	if x != nil {
+		return x.ScaleCalibrated
+	}
+	return false
+}
+
+func (x *StartCalibrationResponse) GetScaleSource() string {
+	if x != nil {
+		return x.ScaleSource
+	}
+	return ""
+}
+
 var File_minivbt_v1_service_proto protoreflect.FileDescriptor
 
 const file_minivbt_v1_service_proto_rawDesc = "" +
 	"\n" +
 	"\x18minivbt/v1/service.proto\x12\n" +
-	"minivbt.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x17minivbt/v1/common.proto\"I\n" +
+	"minivbt.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x17minivbt/v1/common.proto\"\x83\x01\n" +
 	"\x10SetConfigRequest\x125\n" +
-	"\x06config\x18\x01 \x01(\v2\x1d.minivbt.v1.TrainingSetConfigR\x06config\"J\n" +
+	"\x06config\x18\x01 \x01(\v2\x1d.minivbt.v1.TrainingSetConfigR\x06config\x128\n" +
+	"\x05patch\x18\x02 \x01(\v2\".minivbt.v1.TrainingSetConfigPatchR\x05patch\"J\n" +
 	"\x11SetConfigResponse\x125\n" +
-	"\x06config\x18\x01 \x01(\v2\x1d.minivbt.v1.TrainingSetConfigR\x06config\"g\n" +
+	"\x06config\x18\x01 \x01(\v2\x1d.minivbt.v1.TrainingSetConfigR\x06config\"\xa1\x01\n" +
 	"\x0fStartSetRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x125\n" +
-	"\x06config\x18\x02 \x01(\v2\x1d.minivbt.v1.TrainingSetConfigR\x06config\"r\n" +
+	"\x06config\x18\x02 \x01(\v2\x1d.minivbt.v1.TrainingSetConfigR\x06config\x128\n" +
+	"\x05patch\x18\x03 \x01(\v2\".minivbt.v1.TrainingSetConfigPatchR\x05patch\"r\n" +
 	"\x10StartSetResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
 	"\tset_index\x18\x02 \x01(\x05R\bsetIndex\x12\"\n" +
-	"\rstarted_at_ns\x18\x03 \x01(\x03R\vstartedAtNs\"/\n" +
+	"\rstarted_at_ns\x18\x03 \x01(\x03R\vstartedAtNs\"y\n" +
 	"\x0eStopSetRequest\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\"C\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x121\n" +
+	"\x12expected_set_index\x18\x02 \x01(\x05H\x00R\x10expectedSetIndex\x88\x01\x01B\x15\n" +
+	"\x13_expected_set_index\"C\n" +
 	"\x0fStopSetResponse\x120\n" +
-	"\asummary\x18\x01 \x01(\v2\x16.minivbt.v1.SetSummaryR\asummary\"5\n" +
+	"\asummary\x18\x01 \x01(\v2\x16.minivbt.v1.SetSummaryR\asummary\"|\n" +
+	"\x11EndSessionRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x121\n" +
+	"\x12expected_set_index\x18\x02 \x01(\x05H\x00R\x10expectedSetIndex\x88\x01\x01B\x15\n" +
+	"\x13_expected_set_index\"G\n" +
+	"\x12EndSessionResponse\x121\n" +
+	"\x06report\x18\x01 \x01(\v2\x19.minivbt.v1.SessionReportR\x06report\"A\n" +
+	"\x15RecordHRSampleRequest\x12\x10\n" +
+	"\x03bpm\x18\x01 \x01(\x05R\x03bpm\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\"4\n" +
+	"\x16RecordHRSampleResponse\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\"5\n" +
 	"\x14GetLiveStatusRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\"P\n" +
@@ -1180,12 +1483,18 @@ const file_minivbt_v1_service_proto_rawDesc = "" +
 	"\x18GetRecoveryAdviceRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12$\n" +
-	"\x0ecurrent_hr_bpm\x18\x02 \x01(\x05R\fcurrentHrBpm\"\xa3\x01\n" +
+	"\x0ecurrent_hr_bpm\x18\x02 \x01(\x05R\fcurrentHrBpm\"\xdf\x02\n" +
 	"\x19GetRecoveryAdviceResponse\x128\n" +
 	"\x18recommended_rest_seconds\x18\x01 \x01(\x05R\x16recommendedRestSeconds\x12+\n" +
 	"\x12ready_for_next_set\x18\x02 \x01(\bR\x0freadyForNextSet\x12\x1f\n" +
 	"\vadvice_text\x18\x03 \x01(\tR\n" +
-	"adviceText\"f\n" +
+	"adviceText\x12$\n" +
+	"\x0ecurrent_hr_bpm\x18\x04 \x01(\x05R\fcurrentHrBpm\x12\x1b\n" +
+	"\thr_source\x18\x05 \x01(\tR\bhrSource\x12\x1c\n" +
+	"\n" +
+	"hr_is_live\x18\x06 \x01(\bR\bhrIsLive\x12$\n" +
+	"\x0ehr_age_seconds\x18\a \x01(\x05R\fhrAgeSeconds\x123\n" +
+	"\x16last_velocity_loss_pct\x18\b \x01(\x01R\x13lastVelocityLossPct\"f\n" +
 	"\x1aExportSessionReportRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12)\n" +
@@ -1213,18 +1522,24 @@ const file_minivbt_v1_service_proto_rawDesc = "" +
 	"\x0ebusy_lock_held\x18\x04 \x01(\bR\fbusyLockHeld\x12=\n" +
 	"\vtilt_status\x18\x05 \x01(\v2\x1c.minivbt.v1.CameraTiltStatusR\n" +
 	"tiltStatus\x12\x1b\n" +
-	"\tuptime_ns\x18\x06 \x01(\x03R\buptimeNs\"m\n" +
+	"\tuptime_ns\x18\x06 \x01(\x03R\buptimeNs\"\xa4\x01\n" +
 	"\x17StartCalibrationRequest\x12(\n" +
 	"\x10plate_diameter_m\x18\x01 \x01(\x01R\x0eplateDiameterM\x12(\n" +
-	"\x10imu_sample_count\x18\x02 \x01(\x05R\x0eimuSampleCount\"\x83\x01\n" +
+	"\x10imu_sample_count\x18\x02 \x01(\x05R\x0eimuSampleCount\x125\n" +
+	"\x17manual_pixels_per_meter\x18\x03 \x01(\x01R\x14manualPixelsPerMeter\"\xd1\x01\n" +
 	"\x18StartCalibrationResponse\x12(\n" +
 	"\x10pixels_per_meter\x18\x01 \x01(\x01R\x0epixelsPerMeter\x12=\n" +
 	"\vtilt_status\x18\x02 \x01(\v2\x1c.minivbt.v1.CameraTiltStatusR\n" +
-	"tiltStatus2\xd4\x05\n" +
+	"tiltStatus\x12)\n" +
+	"\x10scale_calibrated\x18\x03 \x01(\bR\x0fscaleCalibrated\x12!\n" +
+	"\fscale_source\x18\x04 \x01(\tR\vscaleSource2\xbc\a\n" +
 	"\x0fTrainingService\x12h\n" +
 	"\tSetConfig\x12\x1c.minivbt.v1.SetConfigRequest\x1a\x1d.minivbt.v1.SetConfigResponse\"\x1e\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/v1/training/config\x12i\n" +
 	"\bStartSet\x12\x1b.minivbt.v1.StartSetRequest\x1a\x1c.minivbt.v1.StartSetResponse\"\"\x82\xd3\xe4\x93\x02\x1c:\x01*\"\x17/v1/training/sets:start\x12e\n" +
-	"\aStopSet\x12\x1a.minivbt.v1.StopSetRequest\x1a\x1b.minivbt.v1.StopSetResponse\"!\x82\xd3\xe4\x93\x02\x1b:\x01*\"\x16/v1/training/sets:stop\x12o\n" +
+	"\aStopSet\x12\x1a.minivbt.v1.StopSetRequest\x1a\x1b.minivbt.v1.StopSetResponse\"!\x82\xd3\xe4\x93\x02\x1b:\x01*\"\x16/v1/training/sets:stop\x12q\n" +
+	"\n" +
+	"EndSession\x12\x1d.minivbt.v1.EndSessionRequest\x1a\x1e.minivbt.v1.EndSessionResponse\"$\x82\xd3\xe4\x93\x02\x1e:\x01*\"\x19/v1/training/sessions:end\x12s\n" +
+	"\x0eRecordHRSample\x12!.minivbt.v1.RecordHRSampleRequest\x1a\".minivbt.v1.RecordHRSampleResponse\"\x1a\x82\xd3\xe4\x93\x02\x14:\x01*\"\x0f/v1/training/hr\x12o\n" +
 	"\rGetLiveStatus\x12 .minivbt.v1.GetLiveStatusRequest\x1a!.minivbt.v1.GetLiveStatusResponse\"\x19\x82\xd3\xe4\x93\x02\x13\x12\x11/v1/training/live\x12\x8a\x01\n" +
 	"\x13StreamLiveTelemetry\x12&.minivbt.v1.StreamLiveTelemetryRequest\x1a'.minivbt.v1.StreamLiveTelemetryResponse\" \x82\xd3\xe4\x93\x02\x1a\x12\x18/v1/training/live:stream0\x01\x12\x86\x01\n" +
 	"\x11GetRecoveryAdvice\x12$.minivbt.v1.GetRecoveryAdviceRequest\x1a%.minivbt.v1.GetRecoveryAdviceResponse\"$\x82\xd3\xe4\x93\x02\x1e\x12\x1c/v1/training/recovery-advice2\x82\x02\n" +
@@ -1252,7 +1567,7 @@ func file_minivbt_v1_service_proto_rawDescGZIP() []byte {
 	return file_minivbt_v1_service_proto_rawDescData
 }
 
-var file_minivbt_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_minivbt_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_minivbt_v1_service_proto_goTypes = []any{
 	(*SetConfigRequest)(nil),            // 0: minivbt.v1.SetConfigRequest
 	(*SetConfigResponse)(nil),           // 1: minivbt.v1.SetConfigResponse
@@ -1260,68 +1575,80 @@ var file_minivbt_v1_service_proto_goTypes = []any{
 	(*StartSetResponse)(nil),            // 3: minivbt.v1.StartSetResponse
 	(*StopSetRequest)(nil),              // 4: minivbt.v1.StopSetRequest
 	(*StopSetResponse)(nil),             // 5: minivbt.v1.StopSetResponse
-	(*GetLiveStatusRequest)(nil),        // 6: minivbt.v1.GetLiveStatusRequest
-	(*GetLiveStatusResponse)(nil),       // 7: minivbt.v1.GetLiveStatusResponse
-	(*StreamLiveTelemetryRequest)(nil),  // 8: minivbt.v1.StreamLiveTelemetryRequest
-	(*StreamLiveTelemetryResponse)(nil), // 9: minivbt.v1.StreamLiveTelemetryResponse
-	(*GetRecoveryAdviceRequest)(nil),    // 10: minivbt.v1.GetRecoveryAdviceRequest
-	(*GetRecoveryAdviceResponse)(nil),   // 11: minivbt.v1.GetRecoveryAdviceResponse
-	(*ExportSessionReportRequest)(nil),  // 12: minivbt.v1.ExportSessionReportRequest
-	(*ExportSessionReportResponse)(nil), // 13: minivbt.v1.ExportSessionReportResponse
-	(*QueryHistoryRequest)(nil),         // 14: minivbt.v1.QueryHistoryRequest
-	(*QueryHistoryResponse)(nil),        // 15: minivbt.v1.QueryHistoryResponse
-	(*HealthRequest)(nil),               // 16: minivbt.v1.HealthRequest
-	(*HealthResponse)(nil),              // 17: minivbt.v1.HealthResponse
-	(*GetSystemStatusRequest)(nil),      // 18: minivbt.v1.GetSystemStatusRequest
-	(*GetSystemStatusResponse)(nil),     // 19: minivbt.v1.GetSystemStatusResponse
-	(*StartCalibrationRequest)(nil),     // 20: minivbt.v1.StartCalibrationRequest
-	(*StartCalibrationResponse)(nil),    // 21: minivbt.v1.StartCalibrationResponse
-	(*TrainingSetConfig)(nil),           // 22: minivbt.v1.TrainingSetConfig
-	(*SetSummary)(nil),                  // 23: minivbt.v1.SetSummary
-	(*LiveTelemetry)(nil),               // 24: minivbt.v1.LiveTelemetry
-	(*SessionReport)(nil),               // 25: minivbt.v1.SessionReport
-	(ExerciseType)(0),                   // 26: minivbt.v1.ExerciseType
-	(*CameraTiltStatus)(nil),            // 27: minivbt.v1.CameraTiltStatus
+	(*EndSessionRequest)(nil),           // 6: minivbt.v1.EndSessionRequest
+	(*EndSessionResponse)(nil),          // 7: minivbt.v1.EndSessionResponse
+	(*RecordHRSampleRequest)(nil),       // 8: minivbt.v1.RecordHRSampleRequest
+	(*RecordHRSampleResponse)(nil),      // 9: minivbt.v1.RecordHRSampleResponse
+	(*GetLiveStatusRequest)(nil),        // 10: minivbt.v1.GetLiveStatusRequest
+	(*GetLiveStatusResponse)(nil),       // 11: minivbt.v1.GetLiveStatusResponse
+	(*StreamLiveTelemetryRequest)(nil),  // 12: minivbt.v1.StreamLiveTelemetryRequest
+	(*StreamLiveTelemetryResponse)(nil), // 13: minivbt.v1.StreamLiveTelemetryResponse
+	(*GetRecoveryAdviceRequest)(nil),    // 14: minivbt.v1.GetRecoveryAdviceRequest
+	(*GetRecoveryAdviceResponse)(nil),   // 15: minivbt.v1.GetRecoveryAdviceResponse
+	(*ExportSessionReportRequest)(nil),  // 16: minivbt.v1.ExportSessionReportRequest
+	(*ExportSessionReportResponse)(nil), // 17: minivbt.v1.ExportSessionReportResponse
+	(*QueryHistoryRequest)(nil),         // 18: minivbt.v1.QueryHistoryRequest
+	(*QueryHistoryResponse)(nil),        // 19: minivbt.v1.QueryHistoryResponse
+	(*HealthRequest)(nil),               // 20: minivbt.v1.HealthRequest
+	(*HealthResponse)(nil),              // 21: minivbt.v1.HealthResponse
+	(*GetSystemStatusRequest)(nil),      // 22: minivbt.v1.GetSystemStatusRequest
+	(*GetSystemStatusResponse)(nil),     // 23: minivbt.v1.GetSystemStatusResponse
+	(*StartCalibrationRequest)(nil),     // 24: minivbt.v1.StartCalibrationRequest
+	(*StartCalibrationResponse)(nil),    // 25: minivbt.v1.StartCalibrationResponse
+	(*TrainingSetConfig)(nil),           // 26: minivbt.v1.TrainingSetConfig
+	(*TrainingSetConfigPatch)(nil),      // 27: minivbt.v1.TrainingSetConfigPatch
+	(*SetSummary)(nil),                  // 28: minivbt.v1.SetSummary
+	(*SessionReport)(nil),               // 29: minivbt.v1.SessionReport
+	(*LiveTelemetry)(nil),               // 30: minivbt.v1.LiveTelemetry
+	(ExerciseType)(0),                   // 31: minivbt.v1.ExerciseType
+	(*CameraTiltStatus)(nil),            // 32: minivbt.v1.CameraTiltStatus
 }
 var file_minivbt_v1_service_proto_depIdxs = []int32{
-	22, // 0: minivbt.v1.SetConfigRequest.config:type_name -> minivbt.v1.TrainingSetConfig
-	22, // 1: minivbt.v1.SetConfigResponse.config:type_name -> minivbt.v1.TrainingSetConfig
-	22, // 2: minivbt.v1.StartSetRequest.config:type_name -> minivbt.v1.TrainingSetConfig
-	23, // 3: minivbt.v1.StopSetResponse.summary:type_name -> minivbt.v1.SetSummary
-	24, // 4: minivbt.v1.GetLiveStatusResponse.telemetry:type_name -> minivbt.v1.LiveTelemetry
-	24, // 5: minivbt.v1.StreamLiveTelemetryResponse.telemetry:type_name -> minivbt.v1.LiveTelemetry
-	25, // 6: minivbt.v1.ExportSessionReportResponse.report:type_name -> minivbt.v1.SessionReport
-	26, // 7: minivbt.v1.QueryHistoryRequest.exercise:type_name -> minivbt.v1.ExerciseType
-	23, // 8: minivbt.v1.QueryHistoryResponse.sets:type_name -> minivbt.v1.SetSummary
-	27, // 9: minivbt.v1.GetSystemStatusResponse.tilt_status:type_name -> minivbt.v1.CameraTiltStatus
-	27, // 10: minivbt.v1.StartCalibrationResponse.tilt_status:type_name -> minivbt.v1.CameraTiltStatus
-	0,  // 11: minivbt.v1.TrainingService.SetConfig:input_type -> minivbt.v1.SetConfigRequest
-	2,  // 12: minivbt.v1.TrainingService.StartSet:input_type -> minivbt.v1.StartSetRequest
-	4,  // 13: minivbt.v1.TrainingService.StopSet:input_type -> minivbt.v1.StopSetRequest
-	6,  // 14: minivbt.v1.TrainingService.GetLiveStatus:input_type -> minivbt.v1.GetLiveStatusRequest
-	8,  // 15: minivbt.v1.TrainingService.StreamLiveTelemetry:input_type -> minivbt.v1.StreamLiveTelemetryRequest
-	10, // 16: minivbt.v1.TrainingService.GetRecoveryAdvice:input_type -> minivbt.v1.GetRecoveryAdviceRequest
-	12, // 17: minivbt.v1.ReportService.ExportSessionReport:input_type -> minivbt.v1.ExportSessionReportRequest
-	14, // 18: minivbt.v1.ReportService.QueryHistory:input_type -> minivbt.v1.QueryHistoryRequest
-	16, // 19: minivbt.v1.SystemService.Health:input_type -> minivbt.v1.HealthRequest
-	18, // 20: minivbt.v1.SystemService.GetSystemStatus:input_type -> minivbt.v1.GetSystemStatusRequest
-	20, // 21: minivbt.v1.SystemService.StartCalibration:input_type -> minivbt.v1.StartCalibrationRequest
-	1,  // 22: minivbt.v1.TrainingService.SetConfig:output_type -> minivbt.v1.SetConfigResponse
-	3,  // 23: minivbt.v1.TrainingService.StartSet:output_type -> minivbt.v1.StartSetResponse
-	5,  // 24: minivbt.v1.TrainingService.StopSet:output_type -> minivbt.v1.StopSetResponse
-	7,  // 25: minivbt.v1.TrainingService.GetLiveStatus:output_type -> minivbt.v1.GetLiveStatusResponse
-	9,  // 26: minivbt.v1.TrainingService.StreamLiveTelemetry:output_type -> minivbt.v1.StreamLiveTelemetryResponse
-	11, // 27: minivbt.v1.TrainingService.GetRecoveryAdvice:output_type -> minivbt.v1.GetRecoveryAdviceResponse
-	13, // 28: minivbt.v1.ReportService.ExportSessionReport:output_type -> minivbt.v1.ExportSessionReportResponse
-	15, // 29: minivbt.v1.ReportService.QueryHistory:output_type -> minivbt.v1.QueryHistoryResponse
-	17, // 30: minivbt.v1.SystemService.Health:output_type -> minivbt.v1.HealthResponse
-	19, // 31: minivbt.v1.SystemService.GetSystemStatus:output_type -> minivbt.v1.GetSystemStatusResponse
-	21, // 32: minivbt.v1.SystemService.StartCalibration:output_type -> minivbt.v1.StartCalibrationResponse
-	22, // [22:33] is the sub-list for method output_type
-	11, // [11:22] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	26, // 0: minivbt.v1.SetConfigRequest.config:type_name -> minivbt.v1.TrainingSetConfig
+	27, // 1: minivbt.v1.SetConfigRequest.patch:type_name -> minivbt.v1.TrainingSetConfigPatch
+	26, // 2: minivbt.v1.SetConfigResponse.config:type_name -> minivbt.v1.TrainingSetConfig
+	26, // 3: minivbt.v1.StartSetRequest.config:type_name -> minivbt.v1.TrainingSetConfig
+	27, // 4: minivbt.v1.StartSetRequest.patch:type_name -> minivbt.v1.TrainingSetConfigPatch
+	28, // 5: minivbt.v1.StopSetResponse.summary:type_name -> minivbt.v1.SetSummary
+	29, // 6: minivbt.v1.EndSessionResponse.report:type_name -> minivbt.v1.SessionReport
+	30, // 7: minivbt.v1.GetLiveStatusResponse.telemetry:type_name -> minivbt.v1.LiveTelemetry
+	30, // 8: minivbt.v1.StreamLiveTelemetryResponse.telemetry:type_name -> minivbt.v1.LiveTelemetry
+	29, // 9: minivbt.v1.ExportSessionReportResponse.report:type_name -> minivbt.v1.SessionReport
+	31, // 10: minivbt.v1.QueryHistoryRequest.exercise:type_name -> minivbt.v1.ExerciseType
+	28, // 11: minivbt.v1.QueryHistoryResponse.sets:type_name -> minivbt.v1.SetSummary
+	32, // 12: minivbt.v1.GetSystemStatusResponse.tilt_status:type_name -> minivbt.v1.CameraTiltStatus
+	32, // 13: minivbt.v1.StartCalibrationResponse.tilt_status:type_name -> minivbt.v1.CameraTiltStatus
+	0,  // 14: minivbt.v1.TrainingService.SetConfig:input_type -> minivbt.v1.SetConfigRequest
+	2,  // 15: minivbt.v1.TrainingService.StartSet:input_type -> minivbt.v1.StartSetRequest
+	4,  // 16: minivbt.v1.TrainingService.StopSet:input_type -> minivbt.v1.StopSetRequest
+	6,  // 17: minivbt.v1.TrainingService.EndSession:input_type -> minivbt.v1.EndSessionRequest
+	8,  // 18: minivbt.v1.TrainingService.RecordHRSample:input_type -> minivbt.v1.RecordHRSampleRequest
+	10, // 19: minivbt.v1.TrainingService.GetLiveStatus:input_type -> minivbt.v1.GetLiveStatusRequest
+	12, // 20: minivbt.v1.TrainingService.StreamLiveTelemetry:input_type -> minivbt.v1.StreamLiveTelemetryRequest
+	14, // 21: minivbt.v1.TrainingService.GetRecoveryAdvice:input_type -> minivbt.v1.GetRecoveryAdviceRequest
+	16, // 22: minivbt.v1.ReportService.ExportSessionReport:input_type -> minivbt.v1.ExportSessionReportRequest
+	18, // 23: minivbt.v1.ReportService.QueryHistory:input_type -> minivbt.v1.QueryHistoryRequest
+	20, // 24: minivbt.v1.SystemService.Health:input_type -> minivbt.v1.HealthRequest
+	22, // 25: minivbt.v1.SystemService.GetSystemStatus:input_type -> minivbt.v1.GetSystemStatusRequest
+	24, // 26: minivbt.v1.SystemService.StartCalibration:input_type -> minivbt.v1.StartCalibrationRequest
+	1,  // 27: minivbt.v1.TrainingService.SetConfig:output_type -> minivbt.v1.SetConfigResponse
+	3,  // 28: minivbt.v1.TrainingService.StartSet:output_type -> minivbt.v1.StartSetResponse
+	5,  // 29: minivbt.v1.TrainingService.StopSet:output_type -> minivbt.v1.StopSetResponse
+	7,  // 30: minivbt.v1.TrainingService.EndSession:output_type -> minivbt.v1.EndSessionResponse
+	9,  // 31: minivbt.v1.TrainingService.RecordHRSample:output_type -> minivbt.v1.RecordHRSampleResponse
+	11, // 32: minivbt.v1.TrainingService.GetLiveStatus:output_type -> minivbt.v1.GetLiveStatusResponse
+	13, // 33: minivbt.v1.TrainingService.StreamLiveTelemetry:output_type -> minivbt.v1.StreamLiveTelemetryResponse
+	15, // 34: minivbt.v1.TrainingService.GetRecoveryAdvice:output_type -> minivbt.v1.GetRecoveryAdviceResponse
+	17, // 35: minivbt.v1.ReportService.ExportSessionReport:output_type -> minivbt.v1.ExportSessionReportResponse
+	19, // 36: minivbt.v1.ReportService.QueryHistory:output_type -> minivbt.v1.QueryHistoryResponse
+	21, // 37: minivbt.v1.SystemService.Health:output_type -> minivbt.v1.HealthResponse
+	23, // 38: minivbt.v1.SystemService.GetSystemStatus:output_type -> minivbt.v1.GetSystemStatusResponse
+	25, // 39: minivbt.v1.SystemService.StartCalibration:output_type -> minivbt.v1.StartCalibrationResponse
+	27, // [27:40] is the sub-list for method output_type
+	14, // [14:27] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_minivbt_v1_service_proto_init() }
@@ -1330,13 +1657,15 @@ func file_minivbt_v1_service_proto_init() {
 		return
 	}
 	file_minivbt_v1_common_proto_init()
+	file_minivbt_v1_service_proto_msgTypes[4].OneofWrappers = []any{}
+	file_minivbt_v1_service_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_minivbt_v1_service_proto_rawDesc), len(file_minivbt_v1_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   22,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>mini-vbt · 实时 VBT / ROM 训练看板</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --card: #131b31;
+      --card-border: #223055;
+      --text: #edf2ff;
+      --muted: #8fa3c8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding: 12px;
+      padding-bottom: 36px;
+    }
+    .container { max-width: 980px; margin: 0 auto; display: grid; gap: 12px; }
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; background: var(--card); border: 1px solid var(--card-border);
+      border-radius: 14px; padding: 12px 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); display: inline-block; }
+    .dot.live { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .dot.err { background: var(--danger); }
+    .sys-badges { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted); }
+    .badge {
+      background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.25);
+      color: #cbeeff; padding: 2px 8px; border-radius: 999px;
+    }
+    .alert-banner {
+      display: none; background: rgba(239, 68, 68, 0.18); border: 1px solid var(--danger);
+      color: #fecaca; border-radius: 12px; padding: 10px 14px; font-weight: 600; font-size: 14px;
+    }
+    .alert-banner.show { display: block; }
+    .grid-kpi { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 680px) { .grid-kpi { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .card {
+      background: var(--card); border: 1px solid var(--card-border);
+      border-radius: 14px; padding: 14px;
+    }
+    .card h2 {
+      font-size: 13px; color: var(--muted); text-transform: uppercase;
+      letter-spacing: 0.04em; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); }
+    .kpi-val { font-size: 28px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .phase-pill {
+      display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px;
+      background: rgba(143, 163, 200, 0.16); color: var(--text);
+    }
+    .phase-concentric { background: rgba(34, 197, 94, 0.22); color: #86efac; }
+    .phase-eccentric { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+    .phase-lockout { background: rgba(245, 158, 11, 0.22); color: #fde68a; }
+    .vl-bar-wrap { height: 8px; background: #1e2947; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+    .vl-bar { height: 100%; width: 0%; background: var(--ok); transition: width 0.15s ease, background 0.15s ease; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 760px) { .grid-2 { grid-template-columns: 1fr; } }
+    canvas { width: 100%; height: 190px; display: block; background: #0d1426; border-radius: 10px; border: 1px solid #1d2a4a; }
+    .rom-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    @media (max-width: 520px) { .rom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .rom-item { background: #0e162b; border: 1px solid #1d2a4a; border-radius: 10px; padding: 8px 10px; }
+    .rom-item .k { font-size: 11px; color: var(--muted); }
+    .rom-item .v { font-size: 18px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 680px) { .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select {
+      background: #0d1426; border: 1px solid #283a66; color: var(--text);
+      border-radius: 8px; padding: 8px 10px; font-size: 14px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button {
+      border: 0; border-radius: 10px; padding: 9px 14px; font-size: 13px; font-weight: 600;
+      cursor: pointer; background: #23335c; color: var(--text);
+    }
+    button.primary { background: var(--accent); color: #051326; }
+    button.success { background: var(--ok); color: #041d0f; }
+    button.warn { background: var(--warn); color: #241300; }
+    button.danger { background: var(--danger); color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button:active { transform: scale(0.98); }
+    .status-msg { font-size: 12px; color: var(--muted); margin-top: 8px; min-height: 18px; }
+    pre.report-box {
+      white-space: pre-wrap; word-break: break-word; background: #0d1426;
+      border: 1px solid #1d2a4a; border-radius: 10px; padding: 12px;
+      font-size: 12px; color: #dbe7ff; max-height: 300px; overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <span id="connDot" class="dot"></span>
+        <span>mini-vbt</span>
+        <span id="phasePill" class="phase-pill">IDLE</span>
+      </div>
+      <div class="sys-badges">
+        <span id="badgeMode" class="badge">HAL: --</span>
+        <span id="badgeFPS" class="badge">FPS: --</span>
+        <span id="badgeRAM" class="badge">RAM: --</span>
+        <span id="badgeTilt" class="badge">Tilt: --</span>
+      </div>
+    </header>
+
+    <div id="stopBanner" class="alert-banner">
+      速度流失率（VL%）已达停组阈值，建议立即停组并进入组间恢复！
+    </div>
+
+    <section class="grid-kpi">
+      <div class="card">
+        <div class="kpi-label">瞬时速度 (m/s)</div>
+        <div id="kpiInstVel" class="kpi-val">0.00</div>
+        <div id="kpiSession" class="kpi-sub">未开场</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">最近有效均速 (m/s)</div>
+        <div id="kpiMeanVel" class="kpi-val">0.00</div>
+        <div id="kpiSet" class="kpi-sub">Set #0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">有效次数 (Reps)</div>
+        <div id="kpiReps" class="kpi-val">0</div>
+        <div id="kpiState" class="kpi-sub">待机</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">速度流失率 (VL%)</div>
+        <div id="kpiVL" class="kpi-val">0.0%</div>
+        <div class="vl-bar-wrap"><div id="vlBar" class="vl-bar"></div></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2><span>实时向心速度曲线</span><span id="velRangeHint">m/s</span></h2>
+        <canvas id="velCanvas" width="440" height="190"></canvas>
+      </div>
+      <div class="card">
+        <h2><span>杠铃二维轨迹 (X-Z)</span><span id="barPosHint">x: 0.00m z: 0.00m</span></h2>
+        <canvas id="pathCanvas" width="440" height="190"></canvas>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span>ROM 关节活动度（仅显示有效关键点）</span><span id="romSymHint">对称性: --</span></h2>
+      <div class="rom-grid">
+        <div class="rom-item"><div class="k">左 / 右髋关节</div><div id="romHip" class="v">-- / --</div></div>
+        <div class="rom-item"><div class="k">左 / 右膝关节</div><div id="romKnee" class="v">-- / --</div></div>
+        <div class="rom-item"><div class="k">左 / 右踝背屈</div><div id="romAnkle" class="v">-- / --</div></div>
+        <div class="rom-item"><div class="k">左 / 右肩关节</div><div id="romShoulder" class="v">-- / --</div></div>
+        <div class="rom-item"><div class="k">深蹲深度 (Z)</div><div id="romDepth" class="v">--</div></div>
+        <div class="rom-item"><div class="k">左右对称性</div><div id="romSym" class="v">--</div></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span>训练控制</span><span>Proto gRPC-Gateway</span></h2>
+      <div class="form-grid">
+        <label class="field">
+          动作类型
+          <select id="cfgExercise">
+            <option value="EXERCISE_TYPE_SQUAT">深蹲 (Squat)</option>
+            <option value="EXERCISE_TYPE_BENCH_PRESS">卧推 (Bench Press)</option>
+            <option value="EXERCISE_TYPE_DEADLIFT">硬拉 (Deadlift)</option>
+            <option value="EXERCISE_TYPE_OVERHEAD_PRESS">推举 (OHP)</option>
+            <option value="EXERCISE_TYPE_CUSTOM">自定义动作 (Custom)</option>
+          </select>
+        </label>
+        <label class="field">
+          自定义动作名
+          <input id="cfgCustomName" type="text" placeholder="例如 bicep_curl" />
+        </label>
+        <label class="field">
+          杠铃负荷 (kg)
+          <input id="cfgLoadKg" type="number" step="0.5" min="0" value="60" />
+        </label>
+        <label class="field">
+          VL% 停组阈值
+          <input id="cfgVLPct" type="number" step="1" min="1" max="100" value="20" />
+        </label>
+        <label class="field">
+          启用 ROM
+          <select id="cfgEnableROM">
+            <option value="true" selected>开启</option>
+            <option value="false">关闭</option>
+          </select>
+        </label>
+        <label class="field">
+          心率输入 (BPM)
+          <input id="hrInput" type="number" min="30" max="230" placeholder="可选，如 128" />
+        </label>
+      </div>
+      <div class="btn-row">
+        <button class="primary" onclick="MiniVBT.applyConfig()">应用配置</button>
+        <button class="success" onclick="MiniVBT.startSet()">开始本组</button>
+        <button id="stopSetBtn" disabled class="warn" onclick="MiniVBT.stopSet()">结束本组</button>
+        <button id="endSessionBtn" disabled class="danger" onclick="MiniVBT.endSession()">结束训练并出战报</button>
+        <button onclick="MiniVBT.checkRecovery()">获取恢复建议</button>
+        <button onclick="MiniVBT.calibrate()">一键标定</button>
+      </div>
+      <div id="actionMsg" class="status-msg"></div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2><span>组间恢复建议</span><span id="recBadge">--</span></h2>
+        <pre id="recoveryBox" class="report-box">点击“获取恢复建议”或停组后查看恢复状态。</pre>
+      </div>
+      <div class="card">
+        <h2><span>训练战报</span><button onclick="MiniVBT.exportReport()">刷新战报</button></h2>
+        <pre id="reportBox" class="report-box">结束本场训练后将自动展示跨周期对比战报。</pre>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      // Bitmask constants aligned with internal/model/types.go ROMValid* flags.
+      const ROM_MASK = {
+        LEFT_HIP: 1 << 0,
+        RIGHT_HIP: 1 << 1,
+        LEFT_KNEE: 1 << 2,
+        RIGHT_KNEE: 1 << 3,
+        LEFT_ANKLE: 1 << 4,
+        RIGHT_ANKLE: 1 << 5,
+        LEFT_SHOULDER: 1 << 6,
+        RIGHT_SHOULDER: 1 << 7,
+        SQUAT_DEPTH: 1 << 8,
+        SYMMETRY: 1 << 9,
+      };
+
+      const state = {
+        telemetry: null,
+        velHistory: [],
+        pathPoints: [],
+        lastSessionId: "",
+      };
+
+      const el = (id) => document.getElementById(id);
+
+      function setMsg(text, isErr) {
+        const node = el("actionMsg");
+        node.textContent = text;
+        node.style.color = isErr ? "#fca5a5" : "#93c5fd";
+      }
+
+      async function api(path, method, body) {
+        const opts = { method: method || "GET", headers: { "Accept": "application/json" } };
+        if (body !== undefined) {
+          opts.headers["Content-Type"] = "application/json";
+          opts.body = JSON.stringify(body);
+        }
+        const resp = await fetch(path, opts);
+        const raw = await resp.text();
+        let data = {};
+        try { data = raw ? JSON.parse(raw) : {}; } catch (_) { data = { message: raw }; }
+        if (!resp.ok) {
+          const error = new Error(data.message || data.error || ("HTTP " + resp.status));
+          error.status = resp.status;
+          throw error;
+        }
+        return data;
+      }
+
+      function formatPhase(phase) {
+        if (!phase) return "IDLE";
+        return String(phase).replace("REP_PHASE_", "");
+      }
+
+      function resetROMDisplay() {
+        el("romHip").textContent = "-- / --";
+        el("romKnee").textContent = "-- / --";
+        el("romAnkle").textContent = "-- / --";
+        el("romShoulder").textContent = "-- / --";
+        el("romDepth").textContent = "--";
+        el("romSym").textContent = "--";
+        el("romSymHint").textContent = "对称性: --";
+      }
+
+      function renderROM(rom) {
+        if (!rom) {
+          resetROMDisplay();
+          return;
+        }
+        const m = Number(rom.validMask || 0);
+        const fmt = (bit, val) => (m & bit) ? Number(val || 0).toFixed(1) + "°" : "--";
+        el("romHip").textContent = fmt(ROM_MASK.LEFT_HIP, rom.leftHipDeg) + " / " + fmt(ROM_MASK.RIGHT_HIP, rom.rightHipDeg);
+        el("romKnee").textContent = fmt(ROM_MASK.LEFT_KNEE, rom.leftKneeDeg) + " / " + fmt(ROM_MASK.RIGHT_KNEE, rom.rightKneeDeg);
+        el("romAnkle").textContent = fmt(ROM_MASK.LEFT_ANKLE, rom.leftAnkleDeg) + " / " + fmt(ROM_MASK.RIGHT_ANKLE, rom.rightAnkleDeg);
+        el("romShoulder").textContent = fmt(ROM_MASK.LEFT_SHOULDER, rom.leftShoulderDeg) + " / " + fmt(ROM_MASK.RIGHT_SHOULDER, rom.rightShoulderDeg);
+        el("romDepth").textContent = (m & ROM_MASK.SQUAT_DEPTH) ? Number(rom.squatDepthM || 0).toFixed(3) + " m" : "--";
+        const symText = (m & ROM_MASK.SYMMETRY) ? Number(rom.symmetryScore || 0).toFixed(1) + " / 100" : "--";
+        el("romSym").textContent = symText;
+        el("romSymHint").textContent = "对称性: " + symText;
+      }
+
+      function drawVelocityCanvas() {
+        const canvas = el("velCanvas");
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width, h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        // Zero velocity midline.
+        const midY = h * 0.55;
+        ctx.strokeStyle = "#223055";
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(w, midY); ctx.stroke();
+
+        const pts = state.velHistory;
+        if (pts.length < 2) return;
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i++) {
+          const x = (i / (pts.length - 1)) * (w - 16) + 8;
+          const clamped = Math.max(-1.8, Math.min(1.8, pts[i]));
+          const y = midY - (clamped / 1.8) * (h * 0.45);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+
+      function drawPathCanvas() {
+        const canvas = el("pathCanvas");
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width, h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        ctx.strokeStyle = "#223055";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(w * 0.5, 0); ctx.lineTo(w * 0.5, h);
+        ctx.moveTo(0, h * 0.5); ctx.lineTo(w, h * 0.5);
+        ctx.stroke();
+
+        const pts = state.pathPoints;
+        if (pts.length === 0) return;
+        ctx.strokeStyle = "#22c55e";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i++) {
+          const px = w * 0.5 + pts[i].x * 160;
+          const py = h * 0.5 - pts[i].z * 110;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+
+        const last = pts[pts.length - 1];
+        ctx.fillStyle = "#f59e0b";
+        ctx.beginPath();
+        ctx.arc(w * 0.5 + last.x * 160, h * 0.5 - last.z * 110, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function displayedTarget(requireActive) {
+        const t = state.telemetry;
+        if (!t || !t.sessionId || !Number.isInteger(t.setIndex) || t.setIndex < 1 ||
+            (requireActive && !t.setActive)) return null;
+        return { sessionId: t.sessionId, expectedSetIndex: t.setIndex };
+      }
+
+      async function finishTraining(path, requireActive) {
+        const target = displayedTarget(requireActive);
+        if (!target) throw new Error("请等待有效的训练状态");
+        try {
+          return await api(path, "POST", target);
+        } catch (err) {
+          if (err.status !== 400 && err.status !== 409) throw err;
+          // A newer stream update takes precedence over this one-time refresh.
+          const before = state.telemetry;
+          try {
+            const snapshot = await api("/v1/training/live");
+            if (state.telemetry === before) applyTelemetry(snapshot.telemetry);
+          } catch (_) {
+            if (state.telemetry === before) applyTelemetry({});
+          }
+          throw new Error("训练状态可能已变化，请核对会话和组号后再操作");
+        }
+      }
+
+      function applyTelemetry(tel) {
+        if (!tel) return;
+        state.telemetry = tel;
+        el("stopSetBtn").disabled = !displayedTarget(true);
+        el("endSessionBtn").disabled = !displayedTarget(false);
+        if (tel.sessionId) state.lastSessionId = tel.sessionId;
+
+        const instV = Number(tel.instantVelocityMps || 0);
+        const meanV = Number(tel.latestMeanVelocityMps || 0);
+        const vl = Number(tel.velocityLossPct || 0);
+        const reps = Number(tel.completedReps || 0);
+        const phase = formatPhase(tel.phase);
+
+        el("kpiInstVel").textContent = instV.toFixed(2);
+        el("kpiMeanVel").textContent = meanV.toFixed(2);
+        el("kpiReps").textContent = String(reps);
+        el("kpiVL").textContent = vl.toFixed(1) + "%";
+        el("kpiSession").textContent = tel.sessionId ? ("会话 " + tel.sessionId) : "未开场";
+        el("kpiSet").textContent = "Set #" + Number(tel.setIndex || 0);
+        el("kpiState").textContent = tel.setActive ? "记录中" : "待机";
+
+        const pill = el("phasePill");
+        pill.textContent = phase;
+        pill.className = "phase-pill phase-" + phase.toLowerCase();
+
+        const bar = el("vlBar");
+        bar.style.width = Math.min(100, Math.max(0, vl)) + "%";
+        bar.style.background = tel.stopRecommended ? "#ef4444" : (vl >= 15 ? "#f59e0b" : "#22c55e");
+        el("stopBanner").classList.toggle("show", Boolean(tel.stopRecommended));
+
+        state.velHistory.push(instV);
+        if (state.velHistory.length > 120) state.velHistory.shift();
+        drawVelocityCanvas();
+
+        if (tel.barbellPosition) {
+          const x = Number(tel.barbellPosition.x || 0);
+          const z = Number(tel.barbellPosition.z || 0);
+          el("barPosHint").textContent = "x: " + x.toFixed(2) + "m z: " + z.toFixed(2) + "m";
+          state.pathPoints.push({ x, z });
+          if (state.pathPoints.length > 90) state.pathPoints.shift();
+          drawPathCanvas();
+        }
+        if (tel.latestRom) {
+          renderROM(tel.latestRom);
+        } else {
+          resetROMDisplay();
+        }
+      }
+
+      async function pollSystemStatus() {
+        try {
+          const st = await api("/v1/system/status");
+          el("badgeMode").textContent = "HAL: " + (st.halMode || "--");
+          el("badgeFPS").textContent = "FPS: " + Number(st.cameraFps || 0).toFixed(1);
+          const mb = Number(st.residentMemoryBytes || 0) / (1024 * 1024);
+          el("badgeRAM").textContent = "RAM: " + mb.toFixed(1) + " MB";
+          if (st.tiltStatus && st.tiltStatus.gravityCalibrated) {
+            el("badgeTilt").textContent = "Tilt: P" + Number(st.tiltStatus.pitchDeg || 0).toFixed(1) + "° R" + Number(st.tiltStatus.rollDeg || 0).toFixed(1) + "°";
+          } else {
+            el("badgeTilt").textContent = "Tilt: 未标定";
+          }
+        } catch (_) {}
+      }
+
+      async function connectTelemetryStream() {
+        const dot = el("connDot");
+        while (true) {
+          try {
+            const resp = await fetch("/v1/training/live:stream?max_hz=30");
+            if (!resp.ok || !resp.body) throw new Error("stream unavailable");
+            dot.className = "dot live";
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buf = "";
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buf += decoder.decode(value, { stream: true });
+              const lines = buf.split("\n");
+              buf = lines.pop() || "";
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+                try {
+                  const frame = JSON.parse(trimmed);
+                  const tel = (frame.result && frame.result.telemetry) || frame.telemetry;
+                  if (tel) applyTelemetry(tel);
+                } catch (_) {}
+              }
+            }
+            dot.className = "dot err";
+          } catch (_) {
+            dot.className = "dot err";
+            // Fallback single poll while waiting to reconnect stream.
+            try {
+              const snap = await api("/v1/training/live");
+              if (snap.telemetry) applyTelemetry(snap.telemetry);
+            } catch (_) {}
+          }
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+
+      function buildConfigFromForm() {
+        return {
+          exercise: el("cfgExercise").value,
+          customExerciseName: el("cfgCustomName").value.trim(),
+          loadKg: Number(el("cfgLoadKg").value || 0),
+          velocityLossThresholdPct: Number(el("cfgVLPct").value || 20),
+          enableRom: el("cfgEnableROM").value === "true",
+        };
+      }
+
+      // Public bridge exposed to Android WebView and inline UI controls.
+      window.MiniVBT = {
+        getState: () => state,
+        applyConfig: async () => {
+          try {
+            const res = await api("/v1/training/config", "POST", { patch: buildConfigFromForm() });
+            setMsg("配置已更新：" + (res.config ? res.config.exercise : "ok"), false);
+            return res;
+          } catch (err) {
+            setMsg("更新配置失败：" + err.message, true);
+            throw err;
+          }
+        },
+        startSet: async () => {
+          try {
+            state.pathPoints = [];
+            const res = await api("/v1/training/sets:start", "POST", { patch: buildConfigFromForm() });
+            if (res.sessionId) state.lastSessionId = res.sessionId;
+            setMsg("已开始 Set #" + res.setIndex + "（会话 " + res.sessionId + "）", false);
+            return res;
+          } catch (err) {
+            setMsg("开组失败：" + err.message, true);
+            throw err;
+          }
+        },
+        stopSet: async () => {
+          let res;
+          try {
+            res = await finishTraining("/v1/training/sets:stop", true);
+          } catch (err) {
+            setMsg("停组失败：" + err.message, true);
+            throw err;
+          }
+          const sum = res.summary || {};
+          const savedMsg = "本组已保存：" + (sum.effectiveReps || 0) + " 次，均速 " + Number(sum.meanVelocityMps || 0).toFixed(2) + " m/s";
+          setMsg(savedMsg, false);
+          try {
+            await window.MiniVBT.checkRecovery();
+          } catch (recErr) {
+            setMsg(savedMsg + "（恢复建议获取失败：" + recErr.message + "）", true);
+          }
+          return res;
+        },
+        endSession: async () => {
+          try {
+            const res = await finishTraining("/v1/training/sessions:end", false);
+            if (res.report) {
+              state.lastSessionId = res.report.sessionId || state.lastSessionId;
+              el("reportBox").textContent = res.report.markdownSummary || JSON.stringify(res.report, null, 2);
+            }
+            setMsg("本场训练已归档并生成战报。", false);
+            return res;
+          } catch (err) {
+            setMsg("结束会话失败：" + err.message, true);
+            throw err;
+          }
+        },
+        pushHeartRate: async (bpm, source) => {
+          const val = Number(bpm || el("hrInput").value || 0);
+          if (val <= 0) return null;
+          return api("/v1/training/hr", "POST", { bpm: Math.round(val), source: source || "webview" });
+        },
+        checkRecovery: async (bpm) => {
+          try {
+            const hr = Number(bpm || el("hrInput").value || 0);
+            const q = hr > 0 ? ("?current_hr_bpm=" + Math.round(hr)) : "";
+            const res = await api("/v1/training/recovery-advice" + q);
+            el("recBadge").textContent = res.readyForNextSet ? "可开下一组" : ("建议再休 " + (res.recommendedRestSeconds || 0) + "s");
+            const meta = res.currentHrBpm ? ("\n[心率 " + res.currentHrBpm + " BPM · " + (res.hrSource || "unknown") + " · " + (res.hrIsLive ? "实时" : "历史") + "]") : "";
+            el("recoveryBox").textContent = (res.adviceText || "") + meta;
+            return res;
+          } catch (err) {
+            setMsg("获取恢复建议失败：" + err.message, true);
+            throw err;
+          }
+        },
+        exportReport: async (sessionId) => {
+          try {
+            const sid = sessionId || state.lastSessionId || "current";
+            const res = await api("/v1/reports/" + encodeURIComponent(sid) + "?include_markdown=true");
+            if (res.report) {
+              el("reportBox").textContent = res.report.markdownSummary || JSON.stringify(res.report, null, 2);
+            }
+            return res;
+          } catch (err) {
+            setMsg("导出战报失败：" + err.message, true);
+            throw err;
+          }
+        },
+        calibrate: async (manualPPM) => {
+          try {
+            const payload = { plateDiameterM: 0.45, imuSampleCount: 30 };
+            if (Number(manualPPM) > 0) payload.manualPixelsPerMeter = Number(manualPPM);
+            const res = await api("/v1/system/calibrate", "POST", payload);
+            const src = res.scaleSource === "manual" ? "手动尺度" : "自动杠铃片";
+            setMsg("标定完成（" + src + "）：" + Number(res.pixelsPerMeter || 0).toFixed(1) + " px/m", false);
+            pollSystemStatus();
+            return res;
+          } catch (err) {
+            setMsg("标定失败：" + err.message, true);
+            throw err;
+          }
+        },
+      };
+
+      pollSystemStatus();
+      setInterval(pollSystemStatus, 3000);
+      connectTelemetryStream();
+    })();
+  </script>
+</body>
+</html>

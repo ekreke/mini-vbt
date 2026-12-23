@@ -107,6 +107,7 @@ func (c *MockCamera) ReadFrame(ctx context.Context, dst *model.Frame) error {
 		dst.Data[0] = byte(c.seq & 0xFF)
 	}
 
+	dst.SourceIndex, dst.HasSourceIndex = 0, false
 	dst.Seq = c.seq
 	dst.TimestampNS = c.clk.NowNS()
 	dst.Width = c.info.Width

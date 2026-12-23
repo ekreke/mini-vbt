@@ -33,6 +33,22 @@ service TrainingService {
     };
   }
 
+  // EndSession finishes the active training session and returns the final report.
+  rpc EndSession(EndSessionRequest) returns (EndSessionResponse) {
+    option (google.api.http) = {
+      post: "/v1/training/sessions:end"
+      body: "*"
+    };
+  }
+
+  // RecordHRSample ingests an external heart-rate reading for the active session.
+  rpc RecordHRSample(RecordHRSampleRequest) returns (RecordHRSampleResponse) {
+    option (google.api.http) = {
+      post: "/v1/training/hr"
+      body: "*"
+    };
+  }
+
   // GetLiveStatus returns the latest live telemetry snapshot.
   rpc GetLiveStatus(GetLiveStatusRequest) returns (GetLiveStatusResponse) {
     option (google.api.http) = {
@@ -99,6 +115,8 @@ service SystemService {
 
 message SetConfigRequest {
   TrainingSetConfig config = 1;
+  // Optional partial config patch applied atomically on top of the current pending config.
+  TrainingSetConfigPatch patch = 2;
 }
 
 message SetConfigResponse {
@@ -108,6 +126,8 @@ message SetConfigResponse {
 message StartSetRequest {
   string session_id = 1;
   TrainingSetConfig config = 2;
+  // Optional partial config patch applied atomically when starting the set.
+  TrainingSetConfigPatch patch = 3;
 }
 
 message StartSetResponse {
@@ -118,10 +138,31 @@ message StartSetResponse {
 
 message StopSetRequest {
   string session_id = 1;
+  // When present, require session_id and match its latest one-based set index.
+  optional int32 expected_set_index = 2;
 }
 
 message StopSetResponse {
   SetSummary summary = 1;
+}
+
+message EndSessionRequest {
+  string session_id = 1;
+  // When present, require session_id and match its latest one-based set index.
+  optional int32 expected_set_index = 2;
+}
+
+message EndSessionResponse {
+  SessionReport report = 1;
+}
+
+message RecordHRSampleRequest {
+  int32 bpm = 1;
+  string source = 2;
+}
+
+message RecordHRSampleResponse {
+  bool accepted = 1;
 }
 
 message GetLiveStatusRequest {
@@ -152,6 +193,11 @@ message GetRecoveryAdviceResponse {
   int32 recommended_rest_seconds = 1;
   bool ready_for_next_set = 2;
   string advice_text = 3;
+  int32 current_hr_bpm = 4;
+  string hr_source = 5;
+  bool hr_is_live = 6;
+  int32 hr_age_seconds = 7;
+  double last_velocity_loss_pct = 8;
 }
 
 message ExportSessionReportRequest {
@@ -202,9 +248,15 @@ message StartCalibrationRequest {
   double plate_diameter_m = 1;
   // Number of resting IMU samples to average for gravity tilt calibration (default 30).
   int32 imu_sample_count = 2;
+  // Optional explicit manual pixels-per-meter override when automatic plate detection is unavailable.
+  double manual_pixels_per_meter = 3;
 }
 
 message StartCalibrationResponse {
   double pixels_per_meter = 1;
   CameraTiltStatus tilt_status = 2;
+  // True when pixel-to-meter scaling succeeded (either via plate detection or explicit manual override).
+  bool scale_calibrated = 3;
+  // Calibration source: "plate_auto" or "manual".
+  string scale_source = 4;
 }

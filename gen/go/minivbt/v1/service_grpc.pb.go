@@ -22,6 +22,8 @@ const (
 	TrainingService_SetConfig_FullMethodName           = "/minivbt.v1.TrainingService/SetConfig"
 	TrainingService_StartSet_FullMethodName            = "/minivbt.v1.TrainingService/StartSet"
 	TrainingService_StopSet_FullMethodName             = "/minivbt.v1.TrainingService/StopSet"
+	TrainingService_EndSession_FullMethodName          = "/minivbt.v1.TrainingService/EndSession"
+	TrainingService_RecordHRSample_FullMethodName      = "/minivbt.v1.TrainingService/RecordHRSample"
 	TrainingService_GetLiveStatus_FullMethodName       = "/minivbt.v1.TrainingService/GetLiveStatus"
 	TrainingService_StreamLiveTelemetry_FullMethodName = "/minivbt.v1.TrainingService/StreamLiveTelemetry"
 	TrainingService_GetRecoveryAdvice_FullMethodName   = "/minivbt.v1.TrainingService/GetRecoveryAdvice"
@@ -39,6 +41,10 @@ type TrainingServiceClient interface {
 	StartSet(ctx context.Context, in *StartSetRequest, opts ...grpc.CallOption) (*StartSetResponse, error)
 	// StopSet finishes the active training set and returns its summary.
 	StopSet(ctx context.Context, in *StopSetRequest, opts ...grpc.CallOption) (*StopSetResponse, error)
+	// EndSession finishes the active training session and returns the final report.
+	EndSession(ctx context.Context, in *EndSessionRequest, opts ...grpc.CallOption) (*EndSessionResponse, error)
+	// RecordHRSample ingests an external heart-rate reading for the active session.
+	RecordHRSample(ctx context.Context, in *RecordHRSampleRequest, opts ...grpc.CallOption) (*RecordHRSampleResponse, error)
 	// GetLiveStatus returns the latest live telemetry snapshot.
 	GetLiveStatus(ctx context.Context, in *GetLiveStatusRequest, opts ...grpc.CallOption) (*GetLiveStatusResponse, error)
 	// StreamLiveTelemetry streams real-time VBT and ROM telemetry to frontend dashboards.
@@ -79,6 +85,26 @@ func (c *trainingServiceClient) StopSet(ctx context.Context, in *StopSetRequest,
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StopSetResponse)
 	err := c.cc.Invoke(ctx, TrainingService_StopSet_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *trainingServiceClient) EndSession(ctx context.Context, in *EndSessionRequest, opts ...grpc.CallOption) (*EndSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndSessionResponse)
+	err := c.cc.Invoke(ctx, TrainingService_EndSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *trainingServiceClient) RecordHRSample(ctx context.Context, in *RecordHRSampleRequest, opts ...grpc.CallOption) (*RecordHRSampleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecordHRSampleResponse)
+	err := c.cc.Invoke(ctx, TrainingService_RecordHRSample_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +162,10 @@ type TrainingServiceServer interface {
 	StartSet(context.Context, *StartSetRequest) (*StartSetResponse, error)
 	// StopSet finishes the active training set and returns its summary.
 	StopSet(context.Context, *StopSetRequest) (*StopSetResponse, error)
+	// EndSession finishes the active training session and returns the final report.
+	EndSession(context.Context, *EndSessionRequest) (*EndSessionResponse, error)
+	// RecordHRSample ingests an external heart-rate reading for the active session.
+	RecordHRSample(context.Context, *RecordHRSampleRequest) (*RecordHRSampleResponse, error)
 	// GetLiveStatus returns the latest live telemetry snapshot.
 	GetLiveStatus(context.Context, *GetLiveStatusRequest) (*GetLiveStatusResponse, error)
 	// StreamLiveTelemetry streams real-time VBT and ROM telemetry to frontend dashboards.
@@ -160,6 +190,12 @@ func (UnimplementedTrainingServiceServer) StartSet(context.Context, *StartSetReq
 }
 func (UnimplementedTrainingServiceServer) StopSet(context.Context, *StopSetRequest) (*StopSetResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method StopSet not implemented")
+}
+func (UnimplementedTrainingServiceServer) EndSession(context.Context, *EndSessionRequest) (*EndSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EndSession not implemented")
+}
+func (UnimplementedTrainingServiceServer) RecordHRSample(context.Context, *RecordHRSampleRequest) (*RecordHRSampleResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecordHRSample not implemented")
 }
 func (UnimplementedTrainingServiceServer) GetLiveStatus(context.Context, *GetLiveStatusRequest) (*GetLiveStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetLiveStatus not implemented")
@@ -245,6 +281,42 @@ func _TrainingService_StopSet_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TrainingService_EndSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TrainingServiceServer).EndSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TrainingService_EndSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TrainingServiceServer).EndSession(ctx, req.(*EndSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TrainingService_RecordHRSample_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecordHRSampleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TrainingServiceServer).RecordHRSample(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TrainingService_RecordHRSample_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TrainingServiceServer).RecordHRSample(ctx, req.(*RecordHRSampleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _TrainingService_GetLiveStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetLiveStatusRequest)
 	if err := dec(in); err != nil {
@@ -310,6 +382,14 @@ var TrainingService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "StopSet",
 			Handler:    _TrainingService_StopSet_Handler,
+		},
+		{
+			MethodName: "EndSession",
+			Handler:    _TrainingService_EndSession_Handler,
+		},
+		{
+			MethodName: "RecordHRSample",
+			Handler:    _TrainingService_RecordHRSample_Handler,
 		},
 		{
 			MethodName: "GetLiveStatus",

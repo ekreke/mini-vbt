@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -491,5 +492,187 @@ func TestBusyLockMalformedPID(t *testing.T) {
 	}
 	if !lock.HeldBySelf() {
 		t.Fatal("failed to replace malformed marker")
+	}
+}
+
+func TestSyntheticSquatNPU_And_ReplayAnnotationNPU(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Verify synthetic squat NPU produces valid 450mm barbell plate detections and Halpe-26 poses across a rep cycle.
+	syn := NewSyntheticSquatNPU(640, 480, 30)
+	if err := syn.LoadModel(ctx, "mock://synthetic"); err != nil {
+		t.Fatalf("LoadModel failed: %v", err)
+	}
+	var minY, maxY float64 = 1e9, -1e9
+	for i := 0; i < 60; i++ {
+		frame := &model.Frame{
+			Seq:         uint64(i),
+			TimestampNS: int64(i) * int64(33_333_333),
+			Width:       640,
+			Height:      480,
+		}
+		boxes, err := syn.InferDetect(ctx, frame)
+		if err != nil || len(boxes) != 1 {
+			t.Fatalf("frame %d InferDetect got boxes=%d err=%v", i, len(boxes), err)
+		}
+		cy := boxes[0].Center().Y
+		if cy < minY {
+			minY = cy
+		}
+		if cy > maxY {
+			maxY = cy
+		}
+		pose, err := syn.InferPose(ctx, frame)
+		if err != nil || pose == nil || pose.Topology != model.PoseTopologyHalpe26 || len(pose.Keypoints) != 26 {
+			t.Fatalf("frame %d InferPose unexpected: pose=%+v err=%v", i, pose, err)
+		}
+	}
+	if maxY-minY < 150.0 {
+		t.Fatalf("expected synthetic squat barbell excursion >= 150px, got %.1fpx", maxY-minY)
+	}
+
+	// 2. Verify replay annotation NPU loads testdata/fixtures/squat_sample_annotations.jsonl and wraps cleanly.
+	annPath := filepath.Join("..", "..", "testdata", "fixtures", "squat_sample_annotations.jsonl")
+	if _, err := os.Stat(annPath); err == nil {
+		repNPU, err := NewReplayAnnotationNPU(annPath, 0)
+		if err != nil {
+			t.Fatalf("NewReplayAnnotationNPU failed: %v", err)
+		}
+		if err := repNPU.LoadModel(ctx, "replay://test"); err != nil {
+			t.Fatalf("LoadModel replay failed: %v", err)
+		}
+		f := &model.Frame{Seq: 0, TimestampNS: 999_000}
+		boxes, err := repNPU.InferDetect(ctx, f)
+		if err != nil || len(boxes) == 0 {
+			t.Fatalf("expected detections from replay annotations, got boxes=%d err=%v", len(boxes), err)
+		}
+		pose, err := repNPU.InferPose(ctx, f)
+		if err != nil || pose == nil || pose.TimestampNS != 999_000 || len(pose.Keypoints) != 26 {
+			t.Fatalf("unexpected pose from replay annotations: pose=%+v err=%v", pose, err)
+		}
+	}
+}
+
+func TestReplayAnnotationNPU_SparseFramesAndValidation(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	// Sparse annotations: frame 0 -> plate A (x1=10), frame 2 -> plate C (x1=30), frame 1 missing.
+	sparsePath := filepath.Join(tmpDir, "sparse.jsonl")
+	sparseContent := strings.Join([]string{
+		`{"frame_index":0,"detections":[{"x1":10,"y1":10,"x2":50,"y2":50,"score":0.95,"class_id":0,"label":"barbell_plate"}]}`,
+		`{"frame_index":2,"detections":[{"x1":30,"y1":10,"x2":70,"y2":50,"score":0.95,"class_id":0,"label":"barbell_plate"}]}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(sparsePath, []byte(sparseContent), 0644); err != nil {
+		t.Fatalf("write sparse annotations failed: %v", err)
+	}
+
+	npu, err := NewReplayAnnotationNPU(sparsePath, 3)
+	if err != nil {
+		t.Fatalf("NewReplayAnnotationNPU(totalFrames=3) failed: %v", err)
+	}
+	if err := npu.LoadModel(ctx, "replay://sparse"); err != nil {
+		t.Fatalf("LoadModel failed: %v", err)
+	}
+
+	// Frame 0 -> A (x1=10).
+	boxes0, err := npu.InferDetect(ctx, &model.Frame{Seq: 0, TimestampNS: 100})
+	if err != nil || len(boxes0) != 1 || boxes0[0].X1 != 10 {
+		t.Fatalf("frame 0 expected A (x1=10), got boxes=%+v err=%v", boxes0, err)
+	}
+	// Frame 1 -> missing -> empty detections and empty pose.
+	boxes1, err := npu.InferDetect(ctx, &model.Frame{Seq: 1, TimestampNS: 200})
+	if err != nil || len(boxes1) != 0 {
+		t.Fatalf("frame 1 expected empty detections, got boxes=%+v err=%v", boxes1, err)
+	}
+	pose1, err := npu.InferPose(ctx, &model.Frame{Seq: 1, TimestampNS: 200})
+	if err != nil || pose1 == nil || len(pose1.Keypoints) != 0 || pose1.TimestampNS != 200 {
+		t.Fatalf("frame 1 expected empty pose with ts=200, got pose=%+v err=%v", pose1, err)
+	}
+	// Frame 2 -> C (x1=30).
+	boxes2, err := npu.InferDetect(ctx, &model.Frame{Seq: 2, TimestampNS: 300})
+	if err != nil || len(boxes2) != 1 || boxes2[0].X1 != 30 {
+		t.Fatalf("frame 2 expected C (x1=30), got boxes=%+v err=%v", boxes2, err)
+	}
+	// Frame 3 wraps modulo totalFrames=3 back to Frame 0 -> A (x1=10).
+	boxes3, err := npu.InferDetect(ctx, &model.Frame{Seq: 3, TimestampNS: 400})
+	if err != nil || len(boxes3) != 1 || boxes3[0].X1 != 10 {
+		t.Fatalf("frame 3 (wrapped) expected A (x1=10), got boxes=%+v err=%v", boxes3, err)
+	}
+
+	// Out-of-range frame_index (>= totalFrames) must be rejected at load time.
+	if _, err := NewReplayAnnotationNPU(sparsePath, 2); err == nil {
+		t.Fatalf("expected out-of-range error when totalFrames=2 and frame_index=2")
+	}
+
+	// Duplicate frame_index must be rejected at load time.
+	dupPath := filepath.Join(tmpDir, "dup.jsonl")
+	dupContent := "{\"frame_index\":0,\"detections\":[]}\n{\"frame_index\":0,\"detections\":[]}\n"
+	if err := os.WriteFile(dupPath, []byte(dupContent), 0644); err != nil {
+		t.Fatalf("write dup annotations failed: %v", err)
+	}
+	if _, err := NewReplayAnnotationNPU(dupPath, 3); err == nil {
+		t.Fatalf("expected duplicate frame_index error")
+	}
+
+	// Negative frame_index must be rejected at load time.
+	negPath := filepath.Join(tmpDir, "neg.jsonl")
+	if err := os.WriteFile(negPath, []byte("{\"frame_index\":-1,\"detections\":[]}\n"), 0644); err != nil {
+		t.Fatalf("write neg annotations failed: %v", err)
+	}
+	if _, err := NewReplayAnnotationNPU(negPath, 3); err == nil {
+		t.Fatalf("expected negative frame_index error")
+	}
+}
+
+func TestReplayAnnotationSeekAndReuse(t *testing.T) {
+	ctx := context.Background()
+	dir := createTestReplayDataset(t, 8, 8, 25, model.PixelFormatRGB24, 6)
+	cam := NewReplayCamera(dir, WithReplayPace(PaceAsFastAsPossible), WithReplayLoop(true))
+	if err := cam.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer cam.Close()
+	p := filepath.Join(dir, "annotations.jsonl")
+	if err := os.WriteFile(p, []byte(`{"frame_index":0,"detections":[{"label":"zero"}],"pose":{"score":0.2}}
+{"frame_index":4,"detections":[{"label":"four"}],"pose":{"score":0.8}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := NewReplayAnnotationNPU(p, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = n.LoadModel(ctx, "test"); err != nil {
+		t.Fatal(err)
+	}
+	var f model.Frame
+	for i, step := range []struct {
+		seek  int
+		label string
+		score float64
+	}{{4, "four", 0.8}, {-1, "", 0}, {-1, "zero", 0.2}, {0, "zero", 0.2}, {-1, "", 0}} {
+		if step.seek >= 0 {
+			if err = cam.Seek(step.seek); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = cam.ReadFrame(ctx, &f); err != nil {
+			t.Fatal(err)
+		}
+		boxes, err := n.InferDetect(ctx, &f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pose, err := n.InferPose(ctx, &f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		label := ""
+		if len(boxes) > 0 {
+			label = boxes[0].Label
+		}
+		if f.Seq != uint64(i) || label != step.label || pose.Score != step.score || pose.TimestampNS != f.TimestampNS {
+			t.Errorf("step %d: seq=%d label=%q score=%v", i, f.Seq, label, pose.Score)
+		}
 	}
 }
