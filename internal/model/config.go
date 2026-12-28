@@ -30,6 +30,18 @@ const (
 // DefaultBusyLockPath is the PineaCAM board-level hardware busy PID marker path.
 const DefaultBusyLockPath = "/maixapp/modelbest/run/busy"
 
+// DefaultPoseModelPath is the default on-board YOLO11n-Pose model descriptor path on Songguo.
+const DefaultPoseModelPath = "/root/models/yolo11n_pose.mud"
+
+// TrackerMode selects how barbell positions are extracted from video frames.
+type TrackerMode string
+
+const (
+	TrackerModeAuto       TrackerMode = "auto"
+	TrackerModeDetector   TrackerMode = "detector"
+	TrackerModeMarkerless TrackerMode = "markerless"
+)
+
 // LLMProviderKind selects the backing multimodal LLM implementation.
 type LLMProviderKind string
 
@@ -188,27 +200,41 @@ func (p TrainingSetConfigPatch) Apply(base TrainingSetConfig) (TrainingSetConfig
 
 // AppConfig holds runtime configuration for the mini-vbt daemon.
 type AppConfig struct {
-	HALMode                 HALMode   `json:"hal_mode" yaml:"hal_mode"`
-	CameraWidth             int       `json:"camera_width" yaml:"camera_width"`
-	CameraHeight            int       `json:"camera_height" yaml:"camera_height"`
-	CameraFPS               float64   `json:"camera_fps" yaml:"camera_fps"`
-	ReplayDir               string    `json:"replay_dir" yaml:"replay_dir"`
-	ReplayAnnotationsPath   string    `json:"replay_annotations_path,omitempty" yaml:"replay_annotations_path,omitempty"`
-	GRPCAddr                string    `json:"grpc_addr" yaml:"grpc_addr"`
-	HTTPAddr                string    `json:"http_addr" yaml:"http_addr"`
-	SQLitePath              string    `json:"sqlite_path" yaml:"sqlite_path"`
-	BusyLockPath            string    `json:"busy_lock_path" yaml:"busy_lock_path"`
-	EnableIMUTiltCorrection bool      `json:"enable_imu_tilt_correction" yaml:"enable_imu_tilt_correction"`
-	LLM                     LLMConfig `json:"llm" yaml:"llm"`
+	HALMode                 HALMode     `json:"hal_mode" yaml:"hal_mode"`
+	TrackerMode             TrackerMode `json:"tracker_mode,omitempty" yaml:"tracker_mode,omitempty"`
+	CameraWidth             int         `json:"camera_width" yaml:"camera_width"`
+	CameraHeight            int         `json:"camera_height" yaml:"camera_height"`
+	CameraFPS               float64     `json:"camera_fps" yaml:"camera_fps"`
+	CameraFormat            PixelFormat `json:"camera_format,omitempty" yaml:"camera_format,omitempty"`
+	PoseModelPath           string      `json:"pose_model_path,omitempty" yaml:"pose_model_path,omitempty"`
+	DetectModelPath         string      `json:"detect_model_path,omitempty" yaml:"detect_model_path,omitempty"`
+	NPUPoseIntervalMS       int         `json:"npu_pose_interval_ms,omitempty" yaml:"npu_pose_interval_ms,omitempty"`
+	EnableAsyncPose         bool        `json:"enable_async_pose,omitempty" yaml:"enable_async_pose,omitempty"`
+	RecordDir               string      `json:"record_dir,omitempty" yaml:"record_dir,omitempty"`
+	RecordIncludePTS        bool        `json:"record_include_pts,omitempty" yaml:"record_include_pts,omitempty"`
+	ReplayDir               string      `json:"replay_dir" yaml:"replay_dir"`
+	ReplayAnnotationsPath   string      `json:"replay_annotations_path,omitempty" yaml:"replay_annotations_path,omitempty"`
+	GRPCAddr                string      `json:"grpc_addr" yaml:"grpc_addr"`
+	HTTPAddr                string      `json:"http_addr" yaml:"http_addr"`
+	SQLitePath              string      `json:"sqlite_path" yaml:"sqlite_path"`
+	BusyLockPath            string      `json:"busy_lock_path" yaml:"busy_lock_path"`
+	EnableIMUTiltCorrection bool        `json:"enable_imu_tilt_correction" yaml:"enable_imu_tilt_correction"`
+	LLM                     LLMConfig   `json:"llm" yaml:"llm"`
 }
 
 // DefaultAppConfig returns default local development configuration.
 func DefaultAppConfig() AppConfig {
 	return AppConfig{
 		HALMode:                 HALModeMock,
+		TrackerMode:             TrackerModeAuto,
 		CameraWidth:             640,
 		CameraHeight:            480,
-		CameraFPS:               120.0,
+		CameraFPS:               60.0,
+		CameraFormat:            PixelFormatRGB24,
+		PoseModelPath:           DefaultPoseModelPath,
+		NPUPoseIntervalMS:       33,
+		EnableAsyncPose:         true,
+		RecordIncludePTS:        true,
 		ReplayDir:               "testdata/replays/squat_sample",
 		GRPCAddr:                ":50051",
 		HTTPAddr:                ":8080",
@@ -219,12 +245,43 @@ func DefaultAppConfig() AppConfig {
 	}
 }
 
+// EffectiveTrackerMode resolves TrackerModeAuto into a concrete mode based on HALMode and replay inputs.
+func (c AppConfig) EffectiveTrackerMode() TrackerMode {
+	switch c.TrackerMode {
+	case TrackerModeDetector, TrackerModeMarkerless:
+		return c.TrackerMode
+	default:
+		switch c.HALMode {
+		case HALModeAX620E:
+			return TrackerModeMarkerless
+		case HALModeReplay:
+			if strings.TrimSpace(c.ReplayAnnotationsPath) != "" {
+				return TrackerModeDetector
+			}
+			return TrackerModeMarkerless
+		default:
+			return TrackerModeDetector
+		}
+	}
+}
+
 // Validate checks runtime application configuration constraints.
 func (c AppConfig) Validate() error {
 	switch c.HALMode {
 	case HALModeMock, HALModeReplay, HALModeAX620E:
 	default:
 		return fmt.Errorf("unsupported hal_mode %q", c.HALMode)
+	}
+	switch c.TrackerMode {
+	case "", TrackerModeAuto, TrackerModeDetector, TrackerModeMarkerless:
+	default:
+		return fmt.Errorf("unsupported tracker_mode %q", c.TrackerMode)
+	}
+	if c.CameraFormat != "" && c.CameraFormat != PixelFormatRGB24 && c.CameraFormat != PixelFormatNV12 {
+		return fmt.Errorf("unsupported camera_format %q", c.CameraFormat)
+	}
+	if c.NPUPoseIntervalMS < 0 {
+		return fmt.Errorf("npu_pose_interval_ms must be >= 0, got %d", c.NPUPoseIntervalMS)
 	}
 	if c.HALMode == HALModeReplay && c.ReplayDir == "" {
 		return errors.New("replay_dir is required when hal_mode is replay")

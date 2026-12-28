@@ -5,7 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -14,42 +16,92 @@ import (
 )
 
 func main() {
+	// Keep Go heap RSS well within the 45 MB embedded budget on Songguo (512 MB RAM)
+	// unless overridden explicitly by environment variables.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(25)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(12 << 20)
+	}
+
 	var (
-		configPath   = flag.String("config", "", "Path to YAML/JSON runtime configuration file")
-		halMode      = flag.String("hal-mode", "", "Override HAL mode (mock | replay | ax620e)")
-		replayDir    = flag.String("replay-dir", "", "Override offline replay directory")
-		replayAnn    = flag.String("replay-annotations", "", "Override replay JSONL annotations path")
-		grpcAddr     = flag.String("grpc-addr", "", "Override gRPC listen address (e.g. :50051)")
-		httpAddr     = flag.String("http-addr", "", "Override HTTP gateway/harness/web listen address (e.g. :8080)")
-		sqlitePath   = flag.String("sqlite-path", "", "Override SQLite database path")
-		busyLockPath = flag.String("busy-lock-path", "", "Override hardware busy lock PID marker path")
-		version      = flag.String("version", "dev", "Build version reported by /v1/health")
+		configPath    = flag.String("config", "", "Path to YAML/JSON runtime configuration file")
+		halMode       = flag.String("hal-mode", "", "Override HAL mode (mock | replay | ax620e)")
+		trackerMode   = flag.String("tracker-mode", "", "Override barbell tracker mode (auto | detector | markerless)")
+		cameraWidth   = flag.Int("camera-width", 0, "Override camera capture width in pixels")
+		cameraHeight  = flag.Int("camera-height", 0, "Override camera capture height in pixels")
+		cameraFPS     = flag.Float64("camera-fps", 0, "Override nominal camera capture FPS")
+		cameraFormat  = flag.String("camera-format", "", "Override camera pixel format (rgb24 | nv12)")
+		poseModel     = flag.String("pose-model", "", "Override on-board pose model path")
+		npuIntervalMS = flag.Int("npu-interval-ms", 0, "Override NPU pose inference interval in milliseconds")
+		asyncPose     = flag.Bool("async-pose", false, "Override asynchronous background pose inference")
+		recordDir     = flag.String("record-dir", "", "Override raw frame recording output directory")
+		replayDir     = flag.String("replay-dir", "", "Override offline replay directory")
+		replayAnn     = flag.String("replay-annotations", "", "Override replay JSONL annotations path")
+		grpcAddr      = flag.String("grpc-addr", "", "Override gRPC listen address (e.g. :50051)")
+		httpAddr      = flag.String("http-addr", "", "Override HTTP gateway/harness/web listen address (e.g. :8080)")
+		sqlitePath    = flag.String("sqlite-path", "", "Override SQLite database path")
+		busyLockPath  = flag.String("busy-lock-path", "", "Override hardware busy lock PID marker path")
+		version       = flag.String("version", "dev", "Build version reported by /v1/health")
 	)
 	flag.Parse()
+
+	setFlags := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
 
 	cfg, err := assemble.LoadConfig(*configPath)
 	if err != nil {
 		log.Fatalf("load config failed: %v", err)
 	}
-	if *halMode != "" {
+	if setFlags["hal-mode"] {
 		cfg.HALMode = model.HALMode(*halMode)
 	}
-	if *replayDir != "" {
+	if setFlags["tracker-mode"] {
+		cfg.TrackerMode = model.TrackerMode(*trackerMode)
+	}
+	if setFlags["camera-width"] {
+		cfg.CameraWidth = *cameraWidth
+	}
+	if setFlags["camera-height"] {
+		cfg.CameraHeight = *cameraHeight
+	}
+	if setFlags["camera-fps"] {
+		cfg.CameraFPS = *cameraFPS
+	}
+	if setFlags["camera-format"] {
+		cfg.CameraFormat = model.PixelFormat(*cameraFormat)
+	}
+	if setFlags["pose-model"] {
+		cfg.PoseModelPath = *poseModel
+	}
+	if setFlags["npu-interval-ms"] {
+		cfg.NPUPoseIntervalMS = *npuIntervalMS
+	}
+	if setFlags["async-pose"] {
+		cfg.EnableAsyncPose = *asyncPose
+	}
+	if setFlags["record-dir"] {
+		cfg.RecordDir = *recordDir
+	}
+	if setFlags["replay-dir"] {
 		cfg.ReplayDir = *replayDir
 	}
-	if *replayAnn != "" {
+	if setFlags["replay-annotations"] {
 		cfg.ReplayAnnotationsPath = *replayAnn
 	}
-	if *grpcAddr != "" {
+	if setFlags["grpc-addr"] {
 		cfg.GRPCAddr = *grpcAddr
 	}
-	if *httpAddr != "" {
+	if setFlags["http-addr"] {
 		cfg.HTTPAddr = *httpAddr
 	}
-	if *sqlitePath != "" {
+	if setFlags["sqlite-path"] {
 		cfg.SQLitePath = *sqlitePath
 	}
-	if *busyLockPath != "" {
+	if setFlags["busy-lock-path"] {
 		cfg.BusyLockPath = *busyLockPath
 	}
 	if err := cfg.Validate(); err != nil {
@@ -71,8 +123,8 @@ func main() {
 		log.Fatalf("start mini-vbt app failed: %v", err)
 	}
 
-	log.Printf("mini-vbt %s started (hal=%s, grpc=%s, http=%s, sqlite=%s)",
-		*version, cfg.HALMode, app.GRPCAddr(), app.HTTPAddr(), cfg.SQLitePath)
+	log.Printf("mini-vbt %s started (hal=%s, tracker=%s, grpc=%s, http=%s, sqlite=%s)",
+		*version, cfg.HALMode, cfg.EffectiveTrackerMode(), app.GRPCAddr(), app.HTTPAddr(), cfg.SQLitePath)
 	fmt.Printf("Dashboard: http://%s/\nHarness:   http://%s/harness/tools\nMCP:       http://%s/mcp\n",
 		app.HTTPAddr(), app.HTTPAddr(), app.HTTPAddr())
 

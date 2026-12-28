@@ -447,6 +447,47 @@ func (m *Manager) ProcessTrackSample(sample vision.TrackSample, cameraFPS float6
 	return rep, m.liveTelemetrySnapshotLocked()
 }
 
+// LastCommittedRepEndNS returns the completion timestamp (ns) of the last committed repetition
+// in the active training set when epoch matches the current lifecycle epoch.
+func (m *Manager) LastCommittedRepEndNS(epoch FrameEpoch) (int64, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.acceptsFrameLocked(epoch) {
+		return 0, false
+	}
+	if m.state != stateSetActive {
+		return 0, true
+	}
+	return m.vbtEngine.LastCommittedAtNS(), true
+}
+
+// ProcessFrameStep executes a caller-provided VBTEngine step under the Manager lock when epoch
+// matches the active lifecycle epoch, keeping telemetry updates identical to ProcessFrameTrack
+// without introducing a reverse dependency on markerless tracking packages.
+func (m *Manager) ProcessFrameStep(
+	epoch FrameEpoch,
+	fps float64,
+	step func(engine *kinematics.VBTEngine) (vision.TrackSample, *model.RepMetrics, kinematics.VBTState),
+) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.acceptsFrameLocked(epoch) {
+		return false
+	}
+	m.revision++
+	if m.state != stateSetActive {
+		m.latestTelemetry.CameraFPS = fps
+		m.latestTelemetry.TimestampNS = m.clk.NowNS()
+		return true
+	}
+	if step == nil {
+		return true
+	}
+	sample, _, st := step(m.vbtEngine)
+	m.applyVBTStateLocked(sample, st, fps)
+	return true
+}
+
 // ProcessFrameTrack rejects a stale detection before it reaches the VBT engine.
 func (m *Manager) ProcessFrameTrack(epoch FrameEpoch, sample vision.TrackSample, fps float64) bool {
 	m.mu.Lock()
@@ -467,9 +508,18 @@ func (m *Manager) processTrackLocked(sample vision.TrackSample, cameraFPS float6
 	}
 
 	rep, st := m.vbtEngine.Update(sample)
+	m.applyVBTStateLocked(sample, st, cameraFPS)
+	return rep
+}
+
+func (m *Manager) applyVBTStateLocked(sample vision.TrackSample, st kinematics.VBTState, cameraFPS float64) {
 	var latestROM *model.ROMMeasurement
 	if m.activeSetCfg.EnableROM {
 		latestROM = cloneROM(m.latestROM)
+	}
+	tsNS := st.TimestampNS
+	if tsNS == 0 {
+		tsNS = sample.TimestampNS
 	}
 	m.latestTelemetry = model.LiveTelemetry{
 		SessionID:             m.sessionID,
@@ -484,9 +534,8 @@ func (m *Manager) processTrackLocked(sample vision.TrackSample, cameraFPS float6
 		BarbellPosition:       st.BarbellPosition,
 		LatestROM:             latestROM,
 		CameraFPS:             cameraFPS,
-		TimestampNS:           st.TimestampNS,
+		TimestampNS:           tsNS,
 	}
-	return rep
 }
 
 // ProcessROM updates live ROM telemetry and throttles persistence into rom_records

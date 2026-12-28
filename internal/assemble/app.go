@@ -25,6 +25,7 @@ import (
 	"github.com/ekreke/mini-vbt/internal/session"
 	"github.com/ekreke/mini-vbt/internal/storage"
 	"github.com/ekreke/mini-vbt/internal/vision"
+	"github.com/ekreke/mini-vbt/internal/vision/markerless"
 	"github.com/ekreke/mini-vbt/web"
 )
 
@@ -55,10 +56,12 @@ type App struct {
 	tiltCal    model.CameraTiltCalibration
 	currentFPS float64
 
-	trackerMu  sync.Mutex
-	tracker    *vision.VBTTracker
-	poseParser *vision.PoseParser
-	romEngine  *kinematics.ROMEngine
+	trackerMu       sync.Mutex
+	tracker         *vision.VBTTracker
+	markerlessCoord *markerless.Coordinator
+	personProvider  *NPUPersonProvider
+	poseParser      *vision.PoseParser
+	romEngine       *kinematics.ROMEngine
 
 	camMu          sync.Mutex
 	npuMu          sync.Mutex
@@ -166,7 +169,12 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		return nil, fmt.Errorf("assemble: init harness registry: %w", err)
 	}
 
-	defaultScale, _ := vision.NewManualScaleCalibration(defaultManualPixelsPerMeter, clk.NowNS())
+	trackerMode := cfg.EffectiveTrackerMode()
+	var initialScale vision.ScaleCalibration
+	if trackerMode == model.TrackerModeDetector {
+		initialScale, _ = vision.NewManualScaleCalibration(defaultManualPixelsPerMeter, clk.NowNS())
+	}
+
 	app := &App{
 		cfg:        cfg,
 		version:    version,
@@ -177,13 +185,65 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		mgr:        mgr,
 		hub:        hub,
 		harness:    reg,
-		scaleCal:   defaultScale,
-		tracker:    vision.NewVBTTracker(defaultScale, model.CameraTiltCalibration{}, vision.DefaultTrackerConfig()),
+		scaleCal:   initialScale,
+		tracker:    vision.NewVBTTracker(initialScale, model.CameraTiltCalibration{}, vision.DefaultTrackerConfig()),
 		poseParser: vision.NewPoseParser(vision.DefaultPoseParserConfig()),
 		romEngine:  kinematics.NewROMEngine(kinematics.DefaultROMEngineConfig()),
 		errCh:      make(chan error, 2),
 	}
 	app.lockHeld.Store(lockHeld)
+
+	if trackerMode == model.TrackerModeMarkerless {
+		// Only enable multi-person pose gating when a real pose provider is present; unannotated
+		// offline replays attach a no-op MockNPU that must not starve single-person markerless tracking.
+		hasPoseProvider := bundle.NPU != nil &&
+			!(cfg.HALMode == model.HALModeReplay && strings.TrimSpace(cfg.ReplayAnnotationsPath) == "")
+
+		coordCfg := markerless.DefaultConfig()
+		coordCfg.EnableMultiPerson = hasPoseProvider
+
+		var provider markerless.PersonProvider
+		if hasPoseProvider {
+			app.personProvider = NewNPUPersonProvider(
+				&app.npuMu,
+				func() hal.NPU { return app.bundle.NPU },
+				NPUPersonProviderConfig{
+					NPUPoseIntervalMS: cfg.NPUPoseIntervalMS,
+					EnableAsyncPose:   cfg.EnableAsyncPose,
+				},
+			)
+			provider = app.personProvider
+		}
+
+		frameW := cfg.CameraWidth
+		frameH := cfg.CameraHeight
+		if bundle.Camera != nil {
+			info := bundle.Camera.Info()
+			if info.Width > 0 && info.Height > 0 {
+				frameW = info.Width
+				frameH = info.Height
+			}
+		}
+		coord, coordErr := markerless.NewCoordinator(coordCfg, frameW, frameH, provider)
+		if coordErr != nil {
+			if app.personProvider != nil {
+				app.personProvider.Close()
+			}
+			cleanupAll()
+			return nil, fmt.Errorf("assemble: init markerless coordinator: %w", coordErr)
+		}
+		app.markerlessCoord = coord
+	}
+
+	cleanupApp := func() {
+		if app.markerlessCoord != nil {
+			app.markerlessCoord.Close()
+		}
+		if app.personProvider != nil {
+			app.personProvider.Close()
+		}
+		cleanupAll()
+	}
 
 	// Run initial resting gravity tilt estimation when enabled and IMU is open.
 	if cfg.EnableIMUTiltCorrection && bundle.IMU != nil {
@@ -201,7 +261,7 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 
 	webFS, err := web.DistFS()
 	if err != nil {
-		cleanupAll()
+		cleanupApp()
 		return nil, fmt.Errorf("assemble: load embedded web assets: %w", err)
 	}
 
@@ -221,7 +281,7 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 
 	httpHandler, err := server.NewHTTPHandler(ctx, routerCfg)
 	if err != nil {
-		cleanupAll()
+		cleanupApp()
 		return nil, fmt.Errorf("assemble: init http router: %w", err)
 	}
 
@@ -327,12 +387,65 @@ func BuildHALBundle(ctx context.Context, cfg model.AppConfig, clk clock.Clock) (
 		bundle.IMU = imu
 
 	case model.HALModeAX620E:
-		releaseOnError()
-		return hal.Bundle{}, false, errors.New("assemble: ax620e hardware backend requires M5 board build")
+		format := cfg.CameraFormat
+		if format == "" {
+			format = model.PixelFormatRGB24
+		}
+		poseModelPath := strings.TrimSpace(cfg.PoseModelPath)
+		if poseModelPath == "" {
+			poseModelPath = model.DefaultPoseModelPath
+		}
+		axLockPath := cfg.BusyLockPath
+		if lockHeld {
+			axLockPath = ""
+		}
+		axCfg := hal.AX620EConfig{
+			Width:             cfg.CameraWidth,
+			Height:            cfg.CameraHeight,
+			FPS:               cfg.CameraFPS,
+			Format:            format,
+			PoseModelPath:     poseModelPath,
+			DetectModelPath:   strings.TrimSpace(cfg.DetectModelPath),
+			UseVNPU:           true,
+			BusyLockPath:      axLockPath,
+			EnableIMU:         cfg.EnableIMUTiltCorrection,
+			ConfThreshold:     0.25,
+			IOUThreshold:      0.45,
+			KeypointThreshold: 0.35,
+			AsyncPose:         cfg.EnableAsyncPose,
+			NPUPoseIntervalMS: cfg.NPUPoseIntervalMS,
+		}
+		axBundle, err := hal.NewAX620EBundle(ctx, axCfg, clk)
+		if err != nil {
+			releaseOnError()
+			return hal.Bundle{}, false, fmt.Errorf("assemble: init ax620e hal bundle: %w", err)
+		}
+		bundle.Camera = axBundle.Camera
+		bundle.NPU = axBundle.NPU
+		bundle.IMU = axBundle.IMU
+		if bundle.Lock == nil && axBundle.Lock != nil {
+			bundle.Lock = axBundle.Lock
+			lockHeld = true
+		}
 
 	default:
 		releaseOnError()
 		return hal.Bundle{}, false, fmt.Errorf("assemble: unsupported hal_mode %q", cfg.HALMode)
+	}
+
+	if bundle.Camera != nil {
+		recCam := hal.NewRecordingCamera(bundle.Camera, hal.RecorderConfig{
+			Dir:        cfg.RecordDir,
+			Source:     string(cfg.HALMode),
+			IncludePTS: cfg.RecordIncludePTS,
+		})
+		bundle.Camera = recCam
+		if strings.TrimSpace(cfg.RecordDir) != "" {
+			if recErr := recCam.StartRecording(cfg.RecordDir); recErr != nil {
+				releaseOnError()
+				return hal.Bundle{}, false, fmt.Errorf("assemble: start recording to %q: %w", cfg.RecordDir, recErr)
+			}
+		}
 	}
 
 	return bundle, lockHeld, nil
@@ -372,6 +485,17 @@ func (a *App) Start(ctx context.Context) error {
 	a.pipelineCancel = pipelineCancel
 	a.httpBaseCancel = httpBaseCancel
 	a.started = true
+
+	if a.markerlessCoord != nil {
+		if err := a.markerlessCoord.SetAsyncGlobalSearch(true); err != nil {
+			_ = grpcLis.Close()
+			_ = httpLis.Close()
+			pipelineCancel()
+			httpBaseCancel()
+			a.started = false
+			return fmt.Errorf("assemble: enable markerless async global search: %w", err)
+		}
+	}
 
 	a.wg.Add(3)
 	go func() {
@@ -475,6 +599,13 @@ func (a *App) Stop(ctx context.Context) error {
 		httpBaseCancel()
 	}
 
+	if a.markerlessCoord != nil {
+		a.markerlessCoord.Close()
+	}
+	if a.personProvider != nil {
+		a.personProvider.Close()
+	}
+
 	if a.bundle.Camera != nil {
 		if err := a.bundle.Camera.Close(); err != nil {
 			errs = append(errs, err)
@@ -509,9 +640,22 @@ func (a *App) Stop(ctx context.Context) error {
 // RunPipelineLoop continuously acquires frames into a single reusable buffer, runs barbell/pose inference,
 // advances VBT and ROM engines, updates session.Manager, and publishes non-blocking telemetry snapshots.
 func (a *App) RunPipelineLoop(ctx context.Context) {
-	if a.bundle.Camera == nil || a.bundle.NPU == nil {
+	trackerMode := a.cfg.EffectiveTrackerMode()
+	if a.bundle.Camera == nil {
 		return
 	}
+	if trackerMode == model.TrackerModeDetector && a.bundle.NPU == nil {
+		return
+	}
+
+	// In high-FPS (>60 FPS) live AX620E mode, decouple hardware frame acquisition onto a dedicated
+	// double-buffered capture goroutine so 120 FPS VI/IVPS capture and recording never stall on
+	// slower vision search ticks, while the vision loop always processes the freshest frame.
+	if a.cfg.HALMode == model.HALModeAX620E && a.cfg.CameraFPS > 60.0 {
+		a.RunDecoupledHighFPSLoop(ctx, trackerMode)
+		return
+	}
+
 	var frame model.Frame
 	var ticker *time.Ticker
 	if a.cfg.HALMode == model.HALModeMock {
@@ -529,6 +673,12 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 
 	winStart := time.Now()
 	winFrames := 0
+	var (
+		lastEpoch    session.FrameEpoch
+		hasLastEpoch bool
+		lastExercise model.ExerciseType
+		hasLastEx    bool
+	)
 
 	for {
 		if ticker != nil {
@@ -568,6 +718,123 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 			winFrames = 0
 		}
 
+		if trackerMode == model.TrackerModeMarkerless && a.markerlessCoord != nil {
+			curExercise := a.mgr.Config().Exercise
+			if activeCfg, hasActive := a.mgr.ActiveSetConfig(); hasActive {
+				curExercise = activeCfg.Exercise
+			}
+			if !hasLastEpoch || epoch != lastEpoch || (hasLastEx && curExercise != lastExercise) {
+				liveSnap := a.mgr.LiveStatus()
+				a.markerlessCoord.Reset(liveSnap.SessionID, liveSnap.SetIndex, uint64(epoch))
+				if a.personProvider != nil {
+					a.personProvider.Reset()
+				}
+				a.trackerMu.Lock()
+				a.tracker.Reset()
+				a.trackerMu.Unlock()
+				lastEpoch = epoch
+				hasLastEpoch = true
+				lastExercise = curExercise
+				hasLastEx = true
+			}
+
+			lastCommittedNS, epochValid := a.mgr.LastCommittedRepEndNS(epoch)
+			if !epochValid {
+				hasLastEpoch = false
+				continue
+			}
+
+			dec, decErr := a.markerlessCoord.ProcessFrame(&frame, lastCommittedNS)
+			if decErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				continue
+			}
+
+			a.stateMu.RLock()
+			fps := a.currentFPS
+			oldScale := a.scaleCal
+			tilt := a.tiltCal
+			a.stateMu.RUnlock()
+
+			scaleCopy := oldScale
+			accepted := a.mgr.ProcessFrameStep(epoch, fps, func(engine *kinematics.VBTEngine) (vision.TrackSample, *model.RepMetrics, kinematics.VBTState) {
+				a.trackerMu.Lock()
+				rep, st := markerless.RunPipelineStep(a.tracker, engine, &scaleCopy, tilt, dec, frame.TimestampNS)
+				a.trackerMu.Unlock()
+				sample := vision.TrackSample{
+					TimestampNS: frame.TimestampNS,
+					Valid:       dec.VelocityValid,
+					VelocityMPS: model.Vec3{Z: st.InstantVelocityMPS},
+				}
+				if dec.RealtimeBox != nil && scaleCopy.Valid && scaleCopy.PixelsPerMeter > 0 {
+					c := dec.RealtimeBox.Center()
+					sample.PositionM = model.Vec3{
+						X: c.X / scaleCopy.PixelsPerMeter,
+						Z: (float64(frame.Height) - c.Y) / scaleCopy.PixelsPerMeter,
+					}
+				}
+				return sample, rep, st
+			})
+			if !accepted {
+				liveSnap := a.mgr.LiveStatus()
+				a.markerlessCoord.Reset(liveSnap.SessionID, liveSnap.SetIndex, uint64(a.mgr.FrameEpoch()))
+				if a.personProvider != nil {
+					a.personProvider.Reset()
+				}
+				a.trackerMu.Lock()
+				a.tracker.Reset()
+				a.trackerMu.Unlock()
+				hasLastEpoch = false
+				continue
+			}
+
+			// Allow single-source 450mm AutoScale updates even before a set becomes active,
+			// unless the caller explicitly pinned a manual scale calibration.
+			if dec.AutoScale != nil && dec.AutoScale.Valid && (!scaleCopy.Valid || !scaleCopy.Manual) {
+				scaleCopy = *dec.AutoScale
+			}
+			activeScale := oldScale
+			if !oldScale.Manual && scaleCopy.Valid && scaleCopy != oldScale {
+				a.calMu.Lock()
+				a.stateMu.Lock()
+				if !a.scaleCal.Manual {
+					a.scaleCal = scaleCopy
+				}
+				activeScale = a.scaleCal
+				a.stateMu.Unlock()
+				a.calMu.Unlock()
+
+				a.trackerMu.Lock()
+				a.tracker.UpdateCalibration(activeScale, tilt)
+				a.trackerMu.Unlock()
+			}
+
+			if a.mgr.EffectiveEnableROM() {
+				var poseRes *model.PoseResult
+				if dec.SelectedLifter != nil && dec.SelectedLifter.Pose != nil {
+					poseRes = dec.SelectedLifter.Pose
+				} else if a.personProvider == nil && a.bundle.NPU != nil {
+					a.npuMu.Lock()
+					p, poseErr := a.bundle.NPU.InferPose(ctx, &frame)
+					a.npuMu.Unlock()
+					if poseErr == nil {
+						poseRes = p
+					}
+				}
+				if poseRes != nil {
+					if parsed, parseErr := a.poseParser.Parse(poseRes); parseErr == nil {
+						romRes := a.romEngine.Evaluate(parsed, activeScale, tilt)
+						_ = a.mgr.ProcessFrameROM(ctx, epoch, romRes)
+					}
+				}
+			}
+
+			a.hub.Publish(a.mgr.LiveStatus())
+			continue
+		}
+
 		a.npuMu.Lock()
 		boxes, detErr := a.bundle.NPU.InferDetect(ctx, &frame)
 		a.npuMu.Unlock()
@@ -599,6 +866,274 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 		if a.mgr.EffectiveEnableROM() {
 			a.npuMu.Lock()
 			poseRes, poseErr := a.bundle.NPU.InferPose(ctx, &frame)
+			a.npuMu.Unlock()
+			if poseErr == nil && poseRes != nil {
+				if parsed, parseErr := a.poseParser.Parse(poseRes); parseErr == nil {
+					romRes := a.romEngine.Evaluate(parsed, scale, tilt)
+					_ = a.mgr.ProcessFrameROM(ctx, epoch, romRes)
+				}
+			}
+		}
+
+		a.hub.Publish(a.mgr.LiveStatus())
+	}
+}
+
+// RunDecoupledHighFPSLoop runs hardware frame acquisition on a dedicated goroutine at full sensor FPS
+// (e.g. 120 FPS on OS04D10 360p120) using a reusable double-buffer slot so vision search ticks never
+// stall camera capture or recording, while the vision loop always processes the freshest frame.
+func (a *App) RunDecoupledHighFPSLoop(ctx context.Context, trackerMode model.TrackerMode) {
+	var (
+		slotMu   sync.Mutex
+		slotData []byte
+		slotMeta model.Frame
+		slotEp   session.FrameEpoch
+		hasSlot  bool
+	)
+	notifyCh := make(chan struct{}, 1)
+	capDone := make(chan struct{})
+
+	var capWG sync.WaitGroup
+	capWG.Add(1)
+	go func() {
+		defer capWG.Done()
+		defer close(capDone)
+
+		var capFrame model.Frame
+		winStart := time.Now()
+		winFrames := 0
+
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			a.camMu.Lock()
+			epoch := a.mgr.FrameEpoch()
+			readErr := a.bundle.Camera.ReadFrame(ctx, &capFrame)
+			a.camMu.Unlock()
+			if readErr != nil {
+				if errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, hal.ErrCameraNotOpen) {
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				continue
+			}
+
+			winFrames++
+			if elapsed := time.Since(winStart); elapsed >= 500*time.Millisecond {
+				fps := float64(winFrames) / elapsed.Seconds()
+				a.stateMu.Lock()
+				a.currentFPS = fps
+				a.stateMu.Unlock()
+				winStart = time.Now()
+				winFrames = 0
+			}
+
+			slotMu.Lock()
+			if cap(slotData) < len(capFrame.Data) {
+				slotData = make([]byte, len(capFrame.Data))
+			} else {
+				slotData = slotData[:len(capFrame.Data)]
+			}
+			copy(slotData, capFrame.Data)
+			slotMeta = capFrame
+			slotMeta.Data = slotData
+			slotEp = epoch
+			hasSlot = true
+			slotMu.Unlock()
+
+			select {
+			case notifyCh <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	defer capWG.Wait()
+
+	var (
+		workFrame    model.Frame
+		workBuf      []byte
+		lastEpoch    session.FrameEpoch
+		hasLastEpoch bool
+		lastExercise model.ExerciseType
+		hasLastEx    bool
+	)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-capDone:
+			return
+		case <-notifyCh:
+		}
+
+		slotMu.Lock()
+		if !hasSlot {
+			slotMu.Unlock()
+			continue
+		}
+		if cap(workBuf) < len(slotData) {
+			workBuf = make([]byte, len(slotData))
+		} else {
+			workBuf = workBuf[:len(slotData)]
+		}
+		copy(workBuf, slotData)
+		workFrame = slotMeta
+		workFrame.Data = workBuf
+		epoch := slotEp
+		hasSlot = false
+		slotMu.Unlock()
+
+		if trackerMode == model.TrackerModeMarkerless && a.markerlessCoord != nil {
+			curExercise := a.mgr.Config().Exercise
+			if activeCfg, hasActive := a.mgr.ActiveSetConfig(); hasActive {
+				curExercise = activeCfg.Exercise
+			}
+			if !hasLastEpoch || epoch != lastEpoch || (hasLastEx && curExercise != lastExercise) {
+				liveSnap := a.mgr.LiveStatus()
+				a.markerlessCoord.Reset(liveSnap.SessionID, liveSnap.SetIndex, uint64(epoch))
+				if a.personProvider != nil {
+					a.personProvider.Reset()
+				}
+				a.trackerMu.Lock()
+				a.tracker.Reset()
+				a.trackerMu.Unlock()
+				lastEpoch = epoch
+				hasLastEpoch = true
+				lastExercise = curExercise
+				hasLastEx = true
+			}
+
+			lastCommittedNS, epochValid := a.mgr.LastCommittedRepEndNS(epoch)
+			if !epochValid {
+				hasLastEpoch = false
+				continue
+			}
+
+			dec, decErr := a.markerlessCoord.ProcessFrame(&workFrame, lastCommittedNS)
+			if decErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				continue
+			}
+
+			a.stateMu.RLock()
+			fps := a.currentFPS
+			oldScale := a.scaleCal
+			tilt := a.tiltCal
+			a.stateMu.RUnlock()
+
+			scaleCopy := oldScale
+			accepted := a.mgr.ProcessFrameStep(epoch, fps, func(engine *kinematics.VBTEngine) (vision.TrackSample, *model.RepMetrics, kinematics.VBTState) {
+				a.trackerMu.Lock()
+				rep, st := markerless.RunPipelineStep(a.tracker, engine, &scaleCopy, tilt, dec, workFrame.TimestampNS)
+				a.trackerMu.Unlock()
+				sample := vision.TrackSample{
+					TimestampNS: workFrame.TimestampNS,
+					Valid:       dec.VelocityValid,
+					VelocityMPS: model.Vec3{Z: st.InstantVelocityMPS},
+				}
+				if dec.RealtimeBox != nil && scaleCopy.Valid && scaleCopy.PixelsPerMeter > 0 {
+					c := dec.RealtimeBox.Center()
+					sample.PositionM = model.Vec3{
+						X: c.X / scaleCopy.PixelsPerMeter,
+						Z: (float64(workFrame.Height) - c.Y) / scaleCopy.PixelsPerMeter,
+					}
+				}
+				return sample, rep, st
+			})
+			if !accepted {
+				liveSnap := a.mgr.LiveStatus()
+				a.markerlessCoord.Reset(liveSnap.SessionID, liveSnap.SetIndex, uint64(a.mgr.FrameEpoch()))
+				if a.personProvider != nil {
+					a.personProvider.Reset()
+				}
+				a.trackerMu.Lock()
+				a.tracker.Reset()
+				a.trackerMu.Unlock()
+				hasLastEpoch = false
+				continue
+			}
+
+			if dec.AutoScale != nil && dec.AutoScale.Valid && (!scaleCopy.Valid || !scaleCopy.Manual) {
+				scaleCopy = *dec.AutoScale
+			}
+			activeScale := oldScale
+			if !oldScale.Manual && scaleCopy.Valid && scaleCopy != oldScale {
+				a.calMu.Lock()
+				a.stateMu.Lock()
+				if !a.scaleCal.Manual {
+					a.scaleCal = scaleCopy
+				}
+				activeScale = a.scaleCal
+				a.stateMu.Unlock()
+				a.calMu.Unlock()
+
+				a.trackerMu.Lock()
+				a.tracker.UpdateCalibration(activeScale, tilt)
+				a.trackerMu.Unlock()
+			}
+
+			if a.mgr.EffectiveEnableROM() {
+				var poseRes *model.PoseResult
+				if dec.SelectedLifter != nil && dec.SelectedLifter.Pose != nil {
+					poseRes = dec.SelectedLifter.Pose
+				} else if a.personProvider == nil && a.bundle.NPU != nil {
+					a.npuMu.Lock()
+					p, poseErr := a.bundle.NPU.InferPose(ctx, &workFrame)
+					a.npuMu.Unlock()
+					if poseErr == nil {
+						poseRes = p
+					}
+				}
+				if poseRes != nil {
+					if parsed, parseErr := a.poseParser.Parse(poseRes); parseErr == nil {
+						romRes := a.romEngine.Evaluate(parsed, activeScale, tilt)
+						_ = a.mgr.ProcessFrameROM(ctx, epoch, romRes)
+					}
+				}
+			}
+
+			a.hub.Publish(a.mgr.LiveStatus())
+			continue
+		}
+
+		a.npuMu.Lock()
+		boxes, detErr := a.bundle.NPU.InferDetect(ctx, &workFrame)
+		a.npuMu.Unlock()
+		if detErr != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+
+		a.stateMu.RLock()
+		fps := a.currentFPS
+		scale := a.scaleCal
+		tilt := a.tiltCal
+		a.stateMu.RUnlock()
+
+		a.trackerMu.Lock()
+		sample := a.tracker.Update(boxes, workFrame.TimestampNS)
+		a.trackerMu.Unlock()
+
+		if !a.mgr.ProcessFrameTrack(epoch, sample, fps) {
+			a.trackerMu.Lock()
+			a.tracker.Reset()
+			a.trackerMu.Unlock()
+			continue
+		}
+
+		if a.mgr.EffectiveEnableROM() {
+			a.npuMu.Lock()
+			poseRes, poseErr := a.bundle.NPU.InferPose(ctx, &workFrame)
 			a.npuMu.Unlock()
 			if poseErr == nil && poseRes != nil {
 				if parsed, parseErr := a.poseParser.Parse(poseRes); parseErr == nil {
@@ -671,6 +1206,53 @@ func (a *App) Calibrate(ctx context.Context, plateDiameterM float64, imuSampleCo
 		}
 		scale.PlateDiameterM = plateDiameterM
 		scaleSource = "manual"
+	} else if a.cfg.EffectiveTrackerMode() == model.TrackerModeMarkerless && a.markerlessCoord != nil {
+		a.stateMu.RLock()
+		existingScale := a.scaleCal
+		a.stateMu.RUnlock()
+
+		if existingScale.Valid {
+			scale = existingScale
+			scaleSource = "markerless_auto"
+			if existingScale.Manual {
+				scaleSource = "manual"
+			}
+		} else {
+			var found vision.ScaleCalibration
+			if a.bundle.Camera != nil {
+				var frame model.Frame
+				for i := 0; i < 30; i++ {
+					if ctx.Err() != nil {
+						return server.CalibrationResult{}, ctx.Err()
+					}
+					a.camMu.Lock()
+					readErr := a.bundle.Camera.ReadFrame(ctx, &frame)
+					a.camMu.Unlock()
+					if readErr != nil {
+						break
+					}
+					dec, decErr := a.markerlessCoord.ProcessFrame(&frame, 0)
+					if decErr == nil && dec.AutoScale != nil && dec.AutoScale.Valid {
+						found = *dec.AutoScale
+						break
+					}
+				}
+			}
+			if !found.Valid {
+				if tilt.Valid {
+					a.stateMu.Lock()
+					a.tiltCal = tilt
+					a.stateMu.Unlock()
+
+					a.trackerMu.Lock()
+					a.tracker.UpdateCalibration(existingScale, tilt)
+					a.trackerMu.Unlock()
+				}
+				return server.CalibrationResult{}, fmt.Errorf("%w: markerless auto-scale did not converge within 30 frames", server.ErrNoPlateDetected)
+			}
+			scale = found
+			scaleSource = "markerless_auto"
+		}
 	} else {
 		calibrator := vision.NewScaleCalibrator(plateDiameterM, vision.WithCalibratorTargetSamples(5))
 		if a.bundle.Camera != nil && a.bundle.NPU != nil {
@@ -780,4 +1362,31 @@ func (a *App) TelemetryHub() *server.TelemetryHub {
 // FatalErr returns a channel signaled if the gRPC or HTTP server exits unexpectedly.
 func (a *App) FatalErr() <-chan error {
 	return a.errCh
+}
+
+// StartRecording starts raw frame recording into dir when the active camera supports recording.
+func (a *App) StartRecording(dir string) error {
+	rec, ok := a.bundle.Camera.(*hal.RecordingCamera)
+	if !ok || rec == nil {
+		return errors.New("assemble: recording camera unavailable")
+	}
+	return rec.StartRecording(dir)
+}
+
+// StopRecording finalizes any active raw frame recording and returns final recorder statistics.
+func (a *App) StopRecording() (hal.RecorderStats, error) {
+	rec, ok := a.bundle.Camera.(*hal.RecordingCamera)
+	if !ok || rec == nil {
+		return hal.RecorderStats{}, errors.New("assemble: recording camera unavailable")
+	}
+	return rec.StopRecording()
+}
+
+// RecorderStats returns the current recording statistics from the camera wrapper.
+func (a *App) RecorderStats() hal.RecorderStats {
+	rec, ok := a.bundle.Camera.(*hal.RecordingCamera)
+	if !ok || rec == nil {
+		return hal.RecorderStats{}
+	}
+	return rec.Stats()
 }

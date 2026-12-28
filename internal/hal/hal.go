@@ -67,6 +67,60 @@ type IMU interface {
 	Close() error
 }
 
+// PersonPose pairs one detected person bounding box with their pose skeleton from a single NPU pass.
+type PersonPose struct {
+	PersonID int
+	Box      model.DetectionBox
+	Score    float64
+	Pose     *model.PoseResult
+}
+
+// MultiPoseNPU is an optional NPU capability returning multi-person boxes and keypoints in one inference pass.
+type MultiPoseNPU interface {
+	NPU
+	// InferMultiPose runs multi-person pose estimation on frame and returns all detected people.
+	InferMultiPose(ctx context.Context, frame *model.Frame) ([]PersonPose, error)
+}
+
+// AX620EConfig configures the native Songguo / MaixCAM2 (AX620E) hardware backend.
+type AX620EConfig struct {
+	Width             int
+	Height            int
+	FPS               float64
+	Format            model.PixelFormat
+	Flip              bool
+	Mirror            bool
+	PoseModelPath     string
+	DetectModelPath   string
+	UseVNPU           bool
+	BusyLockPath      string
+	EnableIMU         bool
+	IMUBus            int
+	IMUAddr           uint8
+	ConfThreshold     float64
+	IOUThreshold      float64
+	KeypointThreshold float64
+	AsyncPose         bool
+	NPUPoseIntervalMS int
+}
+
+// RecorderConfig configures raw frame recording into a replay- and vbt-eval-compatible bundle directory.
+type RecorderConfig struct {
+	Dir        string
+	Source     string
+	IncludePTS bool
+	QueueDepth int
+}
+
+// RecorderStats summarizes recorded and dropped frame counts for an active or closed recorder.
+type RecorderStats struct {
+	Dir           string
+	Active        bool
+	FramesWritten int
+	FramesDropped int
+	BytesWritten  int64
+}
+
 // Bundle groups the active HAL peripherals for dependency injection.
 type Bundle struct {
 	Camera Camera

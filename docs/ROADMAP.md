@@ -69,12 +69,12 @@
 
 ---
 
-### M5：松果派 CGo 真机对接与 120FPS 性能压测（当前阶段）
-- [ ] `M5.1` 实现 `internal/hal/{ax_bridge.h,ax_bridge.c,hal_ax620e.go}`，极薄 C 胶水层直调 `libax_engine.so`（`yolo11n_pose` / `yolo11n`）与 `libmaixcam_lib.so`（`ov_os04d10` 120FPS）
-- [ ] `M5.2` 实现 `internal/hal/recorder.go`（一键录包）与 `scripts/deploy_songguo.sh`（不修改板端预装目录）
-- [ ] `M5.3` 松果派真机执行 L2 离线视频回放与 L3 实拍压测，验证 120FPS 稳定性、NPU 延迟、常驻内存 ≤ 45MB 及 `/maixapp/modelbest/run/busy` 锁行为
+### M5：松果派 CGo 真机对接与 120FPS 性能压测（已完成）
+- [x] `M5.1` 实现 `internal/hal/{ax_bridge.h,ax_bridge.cpp,hal_ax620e.go,hal_ax620e_stub.go,yolo11_pose_decode.go,imu_ax620e.go}`，极薄 C/C++ 胶水层直调 `libax_engine.so`（`yolo11n_pose` VNPU 零拷贝）与 `libmaixcam_lib.so`（`ov_os04d10` 30/60/120FPS）
+- [x] `M5.2` 实现 `internal/hal/recorder.go`（一键录包，同时兼容 `ReplayCamera` 与 `vbt-eval`）与 `scripts/deploy_songguo.sh`（仅部署至隔离目录，不修改板端预装目录）
+- [x] `M5.3` 松果派真机执行 L2 离线视频回放与 L3 桌面 120FPS 压测，验证 `119.85 FPS` 裸采 / `72–93.5 FPS` 整机采集、CGo NPU 延迟 `P50 10.31ms / P95 11.34ms`、常驻内存 `37.2 MB`（≤ 45MB）、CMM 0 泄漏及 `/maixapp/modelbest/run/busy` 锁行为
 
-**验收标准**：单二进制部署至 `songguo`，无需 Python 或 OpenCV。完成 L2 回放与 L3 实拍压测，验证 120FPS 采集稳定性、常驻内存 ≤ 45MB 和硬件独占锁行为，记录 NPU 推理延迟。
+**验收标准**：单二进制部署至 `songguo`，无需 Python 或 OpenCV。已完成 L2 回放与 L3 真机压测，验证 120FPS 采集稳定性、常驻内存 ≤ 45MB 和硬件独占锁行为，记录 NPU 推理延迟。
 
 ---
 

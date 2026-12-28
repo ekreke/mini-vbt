@@ -18,9 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ekreke/mini-vbt/internal/clock"
 	"github.com/ekreke/mini-vbt/internal/hal"
 	"github.com/ekreke/mini-vbt/internal/model"
 	"github.com/ekreke/mini-vbt/internal/server"
+	"github.com/ekreke/mini-vbt/internal/vision"
+	"github.com/ekreke/mini-vbt/internal/vision/markerless"
 )
 
 func TestLoadConfig_ExampleYAML(t *testing.T) {
@@ -160,19 +163,34 @@ func TestApp_EndToEndMockLifecycleAndGracefulShutdown(t *testing.T) {
 }
 
 func TestAssemblePackage_AllFunctionsAndMethodsExported(t *testing.T) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "app.go", nil, 0)
+	entries, err := os.ReadDir(".")
 	if err != nil {
-		t.Fatalf("parse app.go failed: %v", err)
+		t.Fatalf("ReadDir failed: %v", err)
 	}
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok {
+	fset := token.NewFileSet()
+	checked := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		if !fn.Name.IsExported() {
-			t.Fatalf("internal/assemble/app.go contains unexported func/method %q; all methods in assemble must be exported", fn.Name.Name)
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s failed: %v", name, err)
 		}
+		checked++
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if !fn.Name.IsExported() {
+				t.Fatalf("internal/assemble/%s contains unexported func/method %q; all methods in assemble must be exported", name, fn.Name.Name)
+			}
+		}
+	}
+	if checked < 2 {
+		t.Fatalf("expected at least 2 production Go files in internal/assemble, checked %d", checked)
 	}
 }
 
@@ -426,4 +444,598 @@ func TestDashboardStaleCommandsAcrossClients(t *testing.T) {
 	if mgr.LiveStatus().SessionID != "" {
 		t.Fatal("session still active")
 	}
+}
+
+type scriptedCamera struct {
+	mu       sync.Mutex
+	info     hal.CameraInfo
+	frameIdx int
+	renderFn func(idx int, dst *model.Frame) error
+}
+
+func (c *scriptedCamera) Open(_ context.Context) error { return nil }
+func (c *scriptedCamera) Info() hal.CameraInfo         { return c.info }
+func (c *scriptedCamera) Close() error                 { return nil }
+func (c *scriptedCamera) ReadFrame(ctx context.Context, dst *model.Frame) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	c.mu.Lock()
+	idx := c.frameIdx
+	c.frameIdx++
+	fn := c.renderFn
+	c.mu.Unlock()
+	return fn(idx, dst)
+}
+
+type countingMultiPoseNPU struct {
+	multiCalls  atomic.Int32
+	poseCalls   atomic.Int32
+	detectCalls atomic.Int32
+	multiFn     func(frame *model.Frame) ([]hal.PersonPose, error)
+	poseFn      func(frame *model.Frame) (*model.PoseResult, error)
+}
+
+func (n *countingMultiPoseNPU) LoadModel(_ context.Context, _ string) error { return nil }
+func (n *countingMultiPoseNPU) Close() error                                { return nil }
+func (n *countingMultiPoseNPU) InferDetect(_ context.Context, _ *model.Frame) ([]model.DetectionBox, error) {
+	n.detectCalls.Add(1)
+	return nil, nil
+}
+func (n *countingMultiPoseNPU) InferPose(_ context.Context, frame *model.Frame) (*model.PoseResult, error) {
+	n.poseCalls.Add(1)
+	if n.poseFn != nil {
+		return n.poseFn(frame)
+	}
+	return nil, nil
+}
+func (n *countingMultiPoseNPU) InferMultiPose(_ context.Context, frame *model.Frame) ([]hal.PersonPose, error) {
+	n.multiCalls.Add(1)
+	if n.multiFn != nil {
+		return n.multiFn(frame)
+	}
+	return nil, nil
+}
+
+func drawTestPlateFrame(dst *model.Frame, seq uint64, tsNS int64, w, h int, cx, cy, r float64) {
+	stride := w * 3
+	need := stride * h
+	if cap(dst.Data) < need {
+		dst.Data = make([]byte, need)
+	} else {
+		dst.Data = dst.Data[:need]
+	}
+	dst.Seq = seq
+	dst.SourceIndex = int(seq - 1)
+	dst.HasSourceIndex = true
+	dst.TimestampNS = tsNS
+	dst.Width = w
+	dst.Height = h
+	dst.Stride = stride
+	dst.Format = model.PixelFormatRGB24
+
+	// Fill textured light-gray gym wall background for stable ROI and contrast.
+	for y := 0; y < h; y++ {
+		row := y * stride
+		for x := 0; x < w; x++ {
+			tex := 0
+			if ((x/24)+(y/24))%2 == 0 {
+				tex = 12
+			}
+			v := uint8(192 + tex)
+			off := row + x*3
+			dst.Data[off] = v
+			dst.Data[off+1] = v
+			dst.Data[off+2] = v
+		}
+	}
+
+	// Draw high-contrast dark circular plate with bright metallic center hub.
+	r2 := r * r
+	hubR2 := (0.18 * r) * (0.18 * r)
+	ringR2 := (0.28 * r) * (0.28 * r)
+	x0 := int(math.Max(0, math.Floor(cx-r-2)))
+	x1 := int(math.Min(float64(w-1), math.Ceil(cx+r+2)))
+	y0 := int(math.Max(0, math.Floor(cy-r-2)))
+	y1 := int(math.Min(float64(h-1), math.Ceil(cy+r+2)))
+	for y := y0; y <= y1; y++ {
+		dy := float64(y) - cy
+		row := y * stride
+		for x := x0; x <= x1; x++ {
+			dx := float64(x) - cx
+			d2 := dx*dx + dy*dy
+			if d2 > r2 {
+				continue
+			}
+			off := row + x*3
+			switch {
+			case d2 <= hubR2:
+				dst.Data[off] = 225
+				dst.Data[off+1] = 225
+				dst.Data[off+2] = 230
+			case d2 <= ringR2:
+				dst.Data[off] = 95
+				dst.Data[off+1] = 95
+				dst.Data[off+2] = 100
+			default:
+				dst.Data[off] = 28
+				dst.Data[off+1] = 30
+				dst.Data[off+2] = 34
+			}
+		}
+	}
+}
+
+func makeValidSquatPose(tsNS int64, w, h int) *model.PoseResult {
+	sf := float64(h) / 480.0
+	baseX := float64(w) * 0.50
+	kps := make([]model.Keypoint, 26)
+	for i := range kps {
+		kps[i] = model.Keypoint{ID: i, X: baseX, Y: 100 * sf, Confidence: 0.92}
+	}
+	setKP := func(id int, x, y float64) {
+		kps[id] = model.Keypoint{ID: id, X: x, Y: y, Confidence: 0.95}
+	}
+	setKP(vision.KPLeftShoulder, baseX-18*sf, 130*sf)
+	setKP(vision.KPRightShoulder, baseX+18*sf, 130*sf)
+	setKP(vision.KPLeftElbow, baseX-24*sf, 185*sf)
+	setKP(vision.KPRightElbow, baseX+24*sf, 185*sf)
+	setKP(vision.KPLeftWrist, baseX-20*sf, 145*sf)
+	setKP(vision.KPRightWrist, baseX+20*sf, 145*sf)
+	setKP(vision.KPLeftHip, baseX-16*sf, 240*sf)
+	setKP(vision.KPRightHip, baseX+16*sf, 240*sf)
+	setKP(vision.KPLeftKnee, baseX-14*sf, 340*sf)
+	setKP(vision.KPRightKnee, baseX+14*sf, 340*sf)
+	setKP(vision.KPLeftAnkle, baseX-12*sf, 435*sf)
+	setKP(vision.KPRightAnkle, baseX+12*sf, 435*sf)
+	setKP(vision.KPLeftBigToe, baseX+14*sf, 442*sf)
+	setKP(vision.KPRightBigToe, baseX+16*sf, 442*sf)
+	return &model.PoseResult{
+		TimestampNS: tsNS,
+		Topology:    model.PoseTopologyHalpe26,
+		Keypoints:   kps,
+		Score:       0.95,
+	}
+}
+
+func TestNPUPersonProvider_MultiPoseFallbackThrottleAndAsync(t *testing.T) {
+	ctx := context.Background()
+	var npuMu sync.Mutex
+
+	// 1. MultiPoseNPU path + NPUPoseIntervalMS throttling.
+	mp := &countingMultiPoseNPU{
+		multiFn: func(frame *model.Frame) ([]hal.PersonPose, error) {
+			pose := makeValidSquatPose(frame.TimestampNS, frame.Width, frame.Height)
+			return []hal.PersonPose{
+				{
+					PersonID: 42,
+					Box:      model.DetectionBox{Label: "person", X1: 220, Y1: 70, X2: 420, Y2: 450, Confidence: 0.94},
+					Score:    0.94,
+					Pose:     pose,
+				},
+			}, nil
+		},
+	}
+	var currentNPU hal.NPU = mp
+	prov := NewNPUPersonProvider(&npuMu, func() hal.NPU { return currentNPU }, NPUPersonProviderConfig{
+		NPUPoseIntervalMS: 50,
+		EnableAsyncPose:   false,
+	})
+	defer prov.Close()
+
+	f1 := &model.Frame{Width: 640, Height: 480, TimestampNS: 100_000_000}
+	people, err := prov.DetectPeople(f1)
+	if err != nil || len(people) != 1 || people[0].ID != 42 || people[0].Pose == nil || people[0].LeftShoulder.Confidence <= 0 {
+		t.Fatalf("unexpected MultiPose conversion: people=%+v err=%v", people, err)
+	}
+	if mp.multiCalls.Load() != 1 || mp.poseCalls.Load() != 0 {
+		t.Fatalf("expected 1 InferMultiPose and 0 InferPose calls, got multi=%d pose=%d", mp.multiCalls.Load(), mp.poseCalls.Load())
+	}
+
+	// Within 50ms throttle window: cached people returned without extra NPU call.
+	f2 := &model.Frame{Width: 640, Height: 480, TimestampNS: 120_000_000}
+	cached, err := prov.DetectPeople(f2)
+	if err != nil || len(cached) != 1 || cached[0].ID != 42 {
+		t.Fatalf("expected cached person within throttle window, got %+v err=%v", cached, err)
+	}
+	if mp.multiCalls.Load() != 1 {
+		t.Fatalf("expected throttle to suppress second NPU call, got %d", mp.multiCalls.Load())
+	}
+
+	// 2. Fallback to single-pose NPU.InferPose (bounding box computed from keypoints).
+	single := hal.NewMockNPU()
+	_ = single.LoadModel(ctx, "mock://single")
+	single.PoseFn = func(frame *model.Frame) (*model.PoseResult, error) {
+		return makeValidSquatPose(frame.TimestampNS, frame.Width, frame.Height), nil
+	}
+	npuMu.Lock()
+	currentNPU = single
+	npuMu.Unlock()
+	prov.Reset()
+
+	f3 := &model.Frame{Width: 640, Height: 480, TimestampNS: 200_000_000}
+	fbPeople, err := prov.DetectPeople(f3)
+	if err != nil || len(fbPeople) != 1 || fbPeople[0].Box.Width() <= 0 || fbPeople[0].Box.Height() <= 0 || fbPeople[0].Pose == nil {
+		t.Fatalf("expected InferPose fallback with computed box, got %+v err=%v", fbPeople, err)
+	}
+
+	// 3. Async background worker populates cache without blocking and shuts down cleanly.
+	asyncProv := NewNPUPersonProvider(&npuMu, func() hal.NPU { return mp }, NPUPersonProviderConfig{
+		NPUPoseIntervalMS: 0,
+		EnableAsyncPose:   true,
+	})
+	defer asyncProv.Close()
+
+	frameData := make([]byte, 640*480*3)
+	fAsync := &model.Frame{Width: 640, Height: 480, Stride: 640 * 3, Format: model.PixelFormatRGB24, TimestampNS: 300_000_000, Data: frameData}
+	_, _ = asyncProv.DetectPeople(fAsync)
+	deadline := time.Now().Add(2 * time.Second)
+	var gotAsync []markerless.PersonCandidate
+	for time.Now().Before(deadline) {
+		fAsync.TimestampNS += 33_000_000
+		gotAsync, _ = asyncProv.DetectPeople(fAsync)
+		if len(gotAsync) == 1 && gotAsync[0].ID == 42 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(gotAsync) != 1 || gotAsync[0].ID != 42 {
+		t.Fatalf("expected async pose provider to populate cached lifter, got %+v", gotAsync)
+	}
+	asyncProv.Reset()
+	asyncProv.Close()
+}
+
+func TestApp_MarkerlessAutoScale_RepCommit_AndHubPublish(t *testing.T) {
+	ctx := context.Background()
+	cfg := model.DefaultAppConfig()
+	cfg.HALMode = model.HALModeMock
+	cfg.TrackerMode = model.TrackerModeMarkerless
+	cfg.CameraWidth = 640
+	cfg.CameraHeight = 480
+	cfg.CameraFPS = 30
+	cfg.EnableAsyncPose = false
+	cfg.NPUPoseIntervalMS = 0
+	cfg.EnableIMUTiltCorrection = false
+	cfg.SQLitePath = ":memory:"
+	cfg.GRPCAddr = "127.0.0.1:0"
+	cfg.HTTPAddr = "127.0.0.1:0"
+
+	app, err := NewApp(ctx, cfg, "v0.5.0-markerless-test")
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+	defer app.Stop(ctx)
+
+	// CRITICAL invariant: markerless mode must NOT initialize scaleCal with Manual: true.
+	app.stateMu.RLock()
+	initScale := app.scaleCal
+	app.stateMu.RUnlock()
+	if initScale.Valid || initScale.Manual {
+		t.Fatalf("markerless mode must start with zero scaleCal (Valid=false, Manual=false), got %+v", initScale)
+	}
+
+	// Disable mock wall-clock ticker so RunPipelineLoop runs at full CPU speed for a deterministic squat clip.
+	app.cfg.HALMode = model.HALModeReplay
+
+	const (
+		w      = 640
+		h      = 480
+		plateR = 45.0
+		topY   = 140.0
+		ampPx  = 110.0
+		dtNS   = int64(time.Second) / 30
+		totalF = 115 // ~3.83s: idle + full descent + concentric ascent + lockout
+	)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	cam := &scriptedCamera{
+		info: hal.CameraInfo{Name: "synth-plate", Width: w, Height: h, FPS: 30, Format: model.PixelFormatRGB24},
+		renderFn: func(idx int, dst *model.Frame) error {
+			if idx >= totalF {
+				cancel()
+				return context.Canceled
+			}
+			tSec := float64(idx) / 30.0
+			var cy float64
+			switch {
+			case tSec < 0.40:
+				cy = topY
+			case tSec < 1.35:
+				p := (tSec - 0.40) / 0.95
+				cy = topY + ampPx*0.5*(1.0-math.Cos(math.Pi*p))
+			case tSec < 2.20:
+				p := (tSec - 1.35) / 0.85
+				cy = topY + ampPx*0.5*(1.0+math.Cos(math.Pi*p))
+			default:
+				cy = topY
+			}
+			drawTestPlateFrame(dst, uint64(idx+1), int64(idx+1)*dtNS, w, h, 320, cy, plateR)
+			return nil
+		},
+	}
+
+	// Replace camera and disable multi-person NPU dependency so pure markerless plate tracking is exercised.
+	app.camMu.Lock()
+	app.bundle.Camera = hal.NewRecordingCamera(cam, hal.RecorderConfig{Source: "test"})
+	app.camMu.Unlock()
+	coordCfg := markerless.DefaultConfig()
+	coordCfg.EnableMultiPerson = false
+	coord, err := markerless.NewCoordinator(coordCfg, w, h, nil)
+	if err != nil {
+		t.Fatalf("NewCoordinator failed: %v", err)
+	}
+	app.markerlessCoord.Close()
+	app.markerlessCoord = coord
+
+	enableROM := false
+	if _, _, _, err := app.SessionManager().StartSetWithPatch(ctx, "sess-markerless-rep", &model.TrainingSetConfigPatch{EnableROM: &enableROM}); err != nil {
+		t.Fatalf("StartSetWithPatch failed: %v", err)
+	}
+
+	app.RunPipelineLoop(runCtx)
+
+	app.stateMu.RLock()
+	autoScale := app.scaleCal
+	app.stateMu.RUnlock()
+	expectedPPM := (2.0 * plateR) / model.DefaultPlateDiameterM
+	if !autoScale.Valid || autoScale.Manual || math.Abs(autoScale.PixelsPerMeter-expectedPPM) > 25.0 {
+		t.Fatalf("expected markerless AutoScale ~%.1f px/m with Manual=false, got %+v", expectedPPM, autoScale)
+	}
+
+	// Verify ProcessFrameStep committed the rep and published live telemetry to TelemetryHub.
+	live := app.SessionManager().LiveStatus()
+	if live.CompletedReps < 1 || live.LatestMeanVelocityMPS <= 0 {
+		t.Fatalf("expected at least 1 committed rep via ProcessFrameStep, got live=%+v", live)
+	}
+	hubSnap, ok := app.TelemetryHub().Latest()
+	if !ok || hubSnap.CompletedReps < 1 {
+		t.Fatalf("expected TelemetryHub to publish committed rep telemetry, got ok=%v snap=%+v", ok, hubSnap)
+	}
+
+	// Verify App.Calibrate returns the converged markerless auto-scale when manualPixelsPerMeter <= 0.
+	calRes, err := app.Calibrate(ctx, 0.45, 5, 0)
+	if err != nil || !calRes.ScaleCalibrated || calRes.ScaleSource != "markerless_auto" {
+		t.Fatalf("expected markerless App.Calibrate to return markerless_auto, got res=%+v err=%v", calRes, err)
+	}
+
+	// Verify manual calibration pins Manual=true.
+	manRes, err := app.Calibrate(ctx, 0.45, 5, 345.0)
+	if err != nil || !manRes.Scale.Manual || manRes.Scale.PixelsPerMeter != 345.0 {
+		t.Fatalf("expected manual calibration override to pin Manual=true, got res=%+v err=%v", manRes, err)
+	}
+}
+
+func TestApp_MarkerlessSinglePassMultiPoseReuse(t *testing.T) {
+	ctx := context.Background()
+	cfg := model.DefaultAppConfig()
+	cfg.HALMode = model.HALModeMock
+	cfg.TrackerMode = model.TrackerModeMarkerless
+	cfg.CameraWidth = 640
+	cfg.CameraHeight = 480
+	cfg.CameraFPS = 30
+	cfg.EnableAsyncPose = false
+	cfg.NPUPoseIntervalMS = 0
+	cfg.EnableIMUTiltCorrection = false
+	cfg.SQLitePath = ":memory:"
+	cfg.GRPCAddr = "127.0.0.1:0"
+	cfg.HTTPAddr = "127.0.0.1:0"
+
+	app, err := NewApp(ctx, cfg, "v0.5.0-single-pass")
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+	defer app.Stop(ctx)
+	app.cfg.HALMode = model.HALModeReplay
+
+	const (
+		w       = 640
+		h       = 480
+		dtNS    = int64(time.Second) / 30
+		warmupF = 18 // 600ms > 400ms CenterSelectWindowNS so LifterSelector locks cleanly
+		checkF  = 12
+	)
+
+	mp := &countingMultiPoseNPU{
+		multiFn: func(frame *model.Frame) ([]hal.PersonPose, error) {
+			pose := makeValidSquatPose(frame.TimestampNS, frame.Width, frame.Height)
+			return []hal.PersonPose{
+				{
+					PersonID: 1,
+					Box:      model.DetectionBox{Label: "person", X1: 220, Y1: 70, X2: 420, Y2: 450, Confidence: 0.96},
+					Score:    0.96,
+					Pose:     pose,
+				},
+			}, nil
+		},
+	}
+	app.npuMu.Lock()
+	app.bundle.NPU = mp
+	app.npuMu.Unlock()
+
+	var (
+		multiBefore int32
+		poseBefore  int32
+		snapTaken   bool
+	)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	cam := &scriptedCamera{
+		info: hal.CameraInfo{Name: "single-pass", Width: w, Height: h, FPS: 30, Format: model.PixelFormatRGB24},
+		renderFn: func(idx int, dst *model.Frame) error {
+			if idx == warmupF && !snapTaken {
+				multiBefore = mp.multiCalls.Load()
+				poseBefore = mp.poseCalls.Load()
+				snapTaken = true
+			}
+			if idx >= warmupF+checkF {
+				cancel()
+				return context.Canceled
+			}
+			drawTestPlateFrame(dst, uint64(idx+1), int64(idx+1)*dtNS, w, h, 320, 150, 42)
+			return nil
+		},
+	}
+	app.camMu.Lock()
+	app.bundle.Camera = hal.NewRecordingCamera(cam, hal.RecorderConfig{Source: "test"})
+	app.camMu.Unlock()
+
+	enableROM := true
+	if _, _, _, err := app.SessionManager().StartSetWithPatch(ctx, "sess-single-pass", &model.TrainingSetConfigPatch{EnableROM: &enableROM}); err != nil {
+		t.Fatalf("StartSetWithPatch failed: %v", err)
+	}
+
+	app.RunPipelineLoop(runCtx)
+
+	if !snapTaken {
+		t.Fatalf("warmup snapshot was never reached")
+	}
+	multiDelta := mp.multiCalls.Load() - multiBefore
+	poseDelta := mp.poseCalls.Load() - poseBefore
+	if multiDelta != checkF {
+		t.Fatalf("expected InferMultiPose called exactly once per post-lock frame (%d), got %d", checkF, multiDelta)
+	}
+	if poseDelta != 0 {
+		t.Fatalf("expected InferPose called 0 times while SelectedLifter.Pose != nil, got %d", poseDelta)
+	}
+	live := app.SessionManager().LiveStatus()
+	if live.LatestROM == nil || live.LatestROM.ValidMask == 0 {
+		t.Fatalf("expected ROMEngine to produce valid ROM from reused SelectedLifter.Pose, got %+v", live.LatestROM)
+	}
+}
+
+func TestApp_MarkerlessEpochChangeResetsCoordinator(t *testing.T) {
+	ctx := context.Background()
+	cfg := model.DefaultAppConfig()
+	cfg.HALMode = model.HALModeMock
+	cfg.TrackerMode = model.TrackerModeMarkerless
+	cfg.CameraWidth = 640
+	cfg.CameraHeight = 480
+	cfg.CameraFPS = 30
+	cfg.EnableAsyncPose = false
+	cfg.NPUPoseIntervalMS = 0
+	cfg.EnableIMUTiltCorrection = false
+	cfg.SQLitePath = ":memory:"
+	cfg.GRPCAddr = "127.0.0.1:0"
+	cfg.HTTPAddr = "127.0.0.1:0"
+
+	app, err := NewApp(ctx, cfg, "v0.5.0-epoch-reset")
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+	defer app.Stop(ctx)
+	app.cfg.HALMode = model.HALModeReplay
+
+	const (
+		w    = 640
+		h    = 480
+		dtNS = int64(time.Second) / 30
+	)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	frame2Processed := make(chan struct{})
+	resumeAfterEpoch := make(chan struct{})
+	var genAfterFirst uint64
+	var once sync.Once
+
+	cam := &scriptedCamera{
+		info: hal.CameraInfo{Name: "epoch-reset", Width: w, Height: h, FPS: 30, Format: model.PixelFormatRGB24},
+		renderFn: func(idx int, dst *model.Frame) error {
+			if idx == 3 {
+				once.Do(func() {
+					genAfterFirst = app.markerlessCoord.LastDiagnostics().Generation
+					close(frame2Processed)
+				})
+				select {
+				case <-resumeAfterEpoch:
+				case <-runCtx.Done():
+					return runCtx.Err()
+				}
+			}
+			if idx >= 6 {
+				cancel()
+				return context.Canceled
+			}
+			drawTestPlateFrame(dst, uint64(idx+1), int64(idx+1)*dtNS, w, h, 320, 150, 42)
+			return nil
+		},
+	}
+	app.camMu.Lock()
+	app.bundle.Camera = hal.NewRecordingCamera(cam, hal.RecorderConfig{Source: "test"})
+	app.camMu.Unlock()
+
+	if _, _, _, err := app.SessionManager().StartSet(ctx, "sess-epoch", nil); err != nil {
+		t.Fatalf("StartSet 1 failed: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.RunPipelineLoop(runCtx)
+	}()
+
+	select {
+	case <-frame2Processed:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatalf("timed out waiting for initial markerless frames")
+	}
+
+	if _, err := app.SessionManager().StopSet(ctx); err != nil {
+		t.Fatalf("StopSet 1 failed: %v", err)
+	}
+	if _, _, _, err := app.SessionManager().StartSet(ctx, "sess-epoch", nil); err != nil {
+		t.Fatalf("StartSet 2 failed: %v", err)
+	}
+	close(resumeAfterEpoch)
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatalf("timed out waiting for pipeline loop exit")
+	}
+
+	genAfterSecond := app.markerlessCoord.LastDiagnostics().Generation
+	if genAfterSecond <= genAfterFirst {
+		t.Fatalf("expected Coordinator.Reset to increment generation on epoch change: before=%d after=%d", genAfterFirst, genAfterSecond)
+	}
+}
+
+func TestApp_BuildHALBundleAX620EAndRecordingHelpers(t *testing.T) {
+	ctx := context.Background()
+	clk := clock.NewMonotonicClock()
+
+	// Non-AX620E build must route HALModeAX620E through hal.NewAX620EBundle and clean up its busy lock on error.
+	axCfg := model.DefaultAppConfig()
+	axCfg.HALMode = model.HALModeAX620E
+	axCfg.BusyLockPath = filepath.Join(t.TempDir(), "ax620e.busy")
+	if _, _, err := BuildHALBundle(ctx, axCfg, clk); err == nil || !strings.Contains(err.Error(), "ax620e") {
+		t.Fatalf("expected ax620e build-tag error on host build, got: %v", err)
+	}
+	if _, err := os.Stat(axCfg.BusyLockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected failed AX620E BuildHALBundle to release busy lock, stat err=%v", err)
+	}
+
+	// Verify RecordingCamera wrapper methods are wired on App.
+	mockCfg := model.DefaultAppConfig()
+	mockCfg.HALMode = model.HALModeMock
+	mockCfg.SQLitePath = ":memory:"
+	mockCfg.GRPCAddr = "127.0.0.1:0"
+	mockCfg.HTTPAddr = "127.0.0.1:0"
+	app, err := NewApp(ctx, mockCfg, "v0.5.0-rec")
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+	defer app.Stop(ctx)
+
+	if _, ok := app.bundle.Camera.(*hal.RecordingCamera); !ok {
+		t.Fatalf("expected BuildHALBundle to wrap Camera in *hal.RecordingCamera, got %T", app.bundle.Camera)
+	}
+	_ = app.RecorderStats()
+	_, _ = app.StopRecording()
+	_ = app.StartRecording(filepath.Join(t.TempDir(), "rec"))
 }
