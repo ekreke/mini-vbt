@@ -54,29 +54,38 @@
 - [x] `M3.1` 实现 `internal/llm/{provider,multimodal,mock_client}.go`（统一抽象 Chat / Vision / Audio / ToolCall 能力）
 - [x] `M3.2` 实现 `internal/llm/{map_client,openai_compat}.go`（对接面壁 MAP `MiniCPM-V` / `VoxCPM2` / `MiniCPM5` 及第三方 OpenAI 兼容多模态模型）
 - [x] `M3.3` 实现 `internal/storage/{store,sqlite_store}.go`（`sessions` / `sets` / `reps` / `rom_records` / `hr_samples` 表结构与历史周期查询）
-- [x] `M3.4` 实现 `internal/session/{manager,recovery,reporter}.go`（VL% 阈值停组提醒、组间恢复建议与 Fitbit Air 心率扩展口、跨周期战报对比生成）
+- [x] `M3.4` 实现 `internal/session/{manager,recovery,reporter}.go`（VL% 阈值停组判断、组间恢复建议与 Fitbit Air 心率扩展口、跨周期战报对比生成）
 
 **验收标准**：Mock LLM + SQLite 联调通过；可自动生成对比上周同动作有效容量、平均速度趋势与 VL% 达标组数的 Markdown/卡片战报。
 
 ---
 
-### M4：Agent Harness 工具服务与局域网 Web 看板（当前阶段）
+### M4：Agent Harness 工具服务与局域网 Web 看板
 - [x] `M4.1` 实现 `internal/harness/{tools,http_handler,mcp_handler}.go` 与 `configs/o5_tools.example.json`（暴露 `set_config`、`get_live_status`、`get_recovery_advice`、`export_session_report`、`query_history` 及会话控制工具）
 - [x] `M4.2` 实现 `internal/server/{router,hub}.go` 与 `web/dist/index.html`（直接注册 Proto 生成的 gRPC + grpc-gateway Handler，`go:embed` 打入单二进制，适配手机浏览器与 Android App WebView）
 - [x] `M4.3` 实现 `internal/assemble/app.go`（全部方法可导出）与 `cmd/mini-vbt/main.go`（优雅退出与信号处理）
-- [ ] `M4.4` 实现训练领域事件与主动提醒基础（纯软件通道）：定义事件类型（`vl_stop_recommended`、`set_completed`、`rest_ready` 等，边沿触发 + 可配冷却去抖）并在 `api/proto/minivbt/v1/` 补充事件消息与订阅 RPC（proto-first），经 `internal/server/hub.go` 推送至 Web 看板（提醒卡片/可选提示音）；`AppConfig` 增加 `alerts` 配置段（总开关、分项开关、冷却时间、播报通道，默认开启 Web 提醒、关闭本地扬声器直写）
 
-**验收标准**：`curl` 模拟 O5 Harness 调用工具接口生效；手机浏览器 / WebView 实时展示速度曲线、杠铃轨迹、ROM 角度与战报卡片；触发 VL% 停组阈值时 Web 看板无需轮询即可收到一次提醒事件且不重复刷屏。
+**验收标准**：`curl` 模拟 O5 Harness 调用工具接口生效；手机浏览器 / WebView 实时展示速度曲线、杠铃轨迹、ROM 角度与战报卡片。
 
 ---
 
-### M5：松果派 CGo 真机对接与 120FPS 性能压测
+### M5：松果派 CGo 真机对接与 120FPS 性能压测（当前阶段）
 - [ ] `M5.1` 实现 `internal/hal/{ax_bridge.h,ax_bridge.c,hal_ax620e.go}`，极薄 C 胶水层直调 `libax_engine.so`（`yolo11n_pose` / `yolo11n`）与 `libmaixcam_lib.so`（`ov_os04d10` 120FPS）
 - [ ] `M5.2` 实现 `internal/hal/recorder.go`（一键录包）与 `scripts/deploy_songguo.sh`（不修改板端预装目录）
 - [ ] `M5.3` 松果派真机执行 L2 离线视频回放与 L3 实拍压测，验证 120FPS 稳定性、NPU 延迟、常驻内存 ≤ 45MB 及 `/maixapp/modelbest/run/busy` 锁行为
-- [ ] `M5.4` 实现板端主动语音播报与音频独占协调：抽象播报通道接口（支持 `web` / `local_tts` 等），本地 TTS 复用 `llm.Provider.SynthesizeSpeech` 生成 WAV 并预置离线兜底提示音/固定文案缓存（断网可用）。**音频红线**：板端扬声器播放优先接入 O5 Harness 官方支持的通知/播报扩展通道（由 O5 统一调度扬声器与 AEC 回声消除）；严禁绕过 O5 互斥直接占用声卡，避免提醒声被 O5 麦克风拾取引发误识别/自对话；仅在不与 O5 前台音频冲突的前提下启用本地播放降级方案
 
-**验收标准**：单二进制部署至 `songguo` 稳定运行，常驻内存 ≤ 45MB，零 Python/OpenCV 依赖；训练中触发 VL% 停组主动提醒时不抢占 O5 音频设备、不引发 O5 回声误唤醒。
+**验收标准**：单二进制部署至 `songguo`，无需 Python 或 OpenCV。完成 L2 回放与 L3 实拍压测，验证 120FPS 采集稳定性、常驻内存 ≤ 45MB 和硬件独占锁行为，记录 NPU 推理延迟。
+
+---
+
+## 待定事项：主动提醒与语音播报
+
+M5 真机验收完成后，再根据实拍和训练体验决定是否实施及排期。以下事项不纳入 M4、M5 验收。现有 VL% 停组判断、实时遥测和组间恢复建议保持不变。
+
+- **训练事件与 Web 提醒（原 M4.4）**：通过 Proto 定义 `vl_stop_recommended`、`set_completed`、`rest_ready` 等事件和订阅 RPC。由 Hub 向看板推送提醒卡片，支持可选提示音、边沿触发和冷却去重。通过 `AppConfig.alerts` 管理总开关、分项开关、冷却时间和播报通道。默认启用 Web 提醒，关闭本地扬声器直写。
+- **板端语音播报（原 M5.4）**：优先由 O5 统一调度扬声器和回声消除。可评估复用 `llm.Provider.SynthesizeSpeech` 及离线提示音缓存。仅在与 O5 前台音频不冲突时启用本地播放，禁止绕过 O5 互斥占用声卡。
+
+如后续启用，验证每次触发停组阈值时看板无需轮询即可收到一次提醒，且语音播报不会抢占 O5 音频设备或引发回声误唤醒。
 
 ---
 

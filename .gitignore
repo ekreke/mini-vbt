@@ -29,3 +29,5 @@ configs/o5_tools.json
 .DS_Store
 .idea/
 .vscode/
+
+__pycache__/

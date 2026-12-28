@@ -81,6 +81,11 @@ type kinSample struct {
 	accZ float64
 }
 
+const (
+	freshStartMinLowSpeedFrames = 2
+	freshStartMinDwellNS        = int64(60 * time.Millisecond)
+)
+
 // VBTEngine segments barbell tracking streams into repetitions and computes MV, PV, dynamic power,
 // downsampled bar path, and intra-set velocity loss percentage (VL%).
 type VBTEngine struct {
@@ -94,6 +99,15 @@ type VBTEngine struct {
 	latestMeanVel float64
 	latestVLPct   float64
 	stopRec       bool
+
+	// Commit guard and fresh-start gating state for target verification and retroactive replay.
+	commitHold                bool
+	pendingRep                *model.RepMetrics
+	lastCommittedEndNS        int64
+	awaitFreshStart           bool
+	freshStartLowSpeedFrames  int
+	hasFreshStartLowSpeed     bool
+	freshStartLowSpeedSinceNS int64
 
 	// Active repetition buffers (strictly bounded by cfg.MaxActiveSamples).
 	repPath    []model.Vec3
@@ -109,6 +123,8 @@ type VBTEngine struct {
 	eccMinIdx          int
 	hasEccLowSpeed     bool
 	eccLowSpeedSinceNS int64
+	hasEccPosVel       bool
+	eccPosVelSinceNS   int64
 
 	conStartNS         int64
 	conPeakIdx         int
@@ -191,7 +207,18 @@ func (e *VBTEngine) Reset(setCfg model.TrainingSetConfig) {
 	e.lastVelZ = 0
 	e.lastValidTSNS = 0
 	e.activeTrackID = 0
+	e.commitHold = false
+	e.pendingRep = nil
+	e.lastCommittedEndNS = 0
+	e.awaitFreshStart = false
+	e.resetFreshStartWatch()
 	e.clearActiveRep()
+}
+
+func (e *VBTEngine) resetFreshStartWatch() {
+	e.freshStartLowSpeedFrames = 0
+	e.hasFreshStartLowSpeed = false
+	e.freshStartLowSpeedSinceNS = 0
 }
 
 func (e *VBTEngine) clearActiveRep() {
@@ -204,6 +231,8 @@ func (e *VBTEngine) clearActiveRep() {
 	e.eccMinIdx = 0
 	e.hasEccLowSpeed = false
 	e.eccLowSpeedSinceNS = 0
+	e.hasEccPosVel = false
+	e.eccPosVelSinceNS = 0
 	e.conStartNS = 0
 	e.conPeakIdx = 0
 	e.conPeakZ = 0
@@ -214,8 +243,118 @@ func (e *VBTEngine) clearActiveRep() {
 // Reps returns a copy of all completed repetition metrics in the current set.
 func (e *VBTEngine) Reps() []model.RepMetrics {
 	out := make([]model.RepMetrics, len(e.reps))
-	copy(out, e.reps)
+	for i, rep := range e.reps {
+		out[i] = cloneRepMetrics(rep)
+	}
 	return out
+}
+
+// SetCommitHold enables or disables commit holding for unverified repetitions.
+// Clearing commit hold via SetCommitHold(false) does not automatically commit a staged
+// pending repetition; callers must call ReleaseCommitHold to commit it explicitly.
+func (e *VBTEngine) SetCommitHold(hold bool) {
+	e.commitHold = hold
+}
+
+// CommitHeld reports whether repetition commits are currently frozen pending verification.
+func (e *VBTEngine) CommitHeld() bool {
+	return e.commitHold
+}
+
+// ReleaseCommitHold disables commit holding and commits any staged pending repetition
+// that passes duplicate-commit protection.
+func (e *VBTEngine) ReleaseCommitHold() (*model.RepMetrics, VBTState) {
+	e.commitHold = false
+	if e.pendingRep == nil {
+		return nil, e.State()
+	}
+	pending := *e.pendingRep
+	e.pendingRep = nil
+	committed := e.commitRep(pending)
+	return committed, e.State()
+}
+
+// DiscardActiveRep clears all in-flight and pending repetition state while preserving
+// previously committed repetitions and set statistics. It enables fresh-start gating so
+// partial motion remnants on a newly locked target cannot trigger spurious rep counts.
+func (e *VBTEngine) DiscardActiveRep() {
+	e.clearActiveRep()
+	e.idleHistory = e.idleHistory[:0]
+	e.pendingRep = nil
+	e.phase = model.PhaseIdle
+	e.commitHold = false
+	e.lastVelZ = 0
+	e.activeTrackID = 0
+	e.awaitFreshStart = true
+	e.resetFreshStartWatch()
+}
+
+// ReplayActiveRep validates and replays a single-target chronological sample buffer to
+// retroactively recompute the active repetition while preserving all previously committed reps.
+// Only the newly committed repetition (if any) and the final frame's VBTState are returned.
+func (e *VBTEngine) ReplayActiveRep(samples []vision.TrackSample) (*model.RepMetrics, VBTState) {
+	if len(samples) == 0 {
+		return nil, e.State()
+	}
+
+	// Enforce single non-zero TrackID across valid samples and strictly increasing timestamps
+	// so cross-target splices or out-of-order buffers are rejected cleanly.
+	var expectedTrackID uint64
+	validCount := 0
+	var prevTS int64
+	for i, s := range samples {
+		if i > 0 && s.TimestampNS <= prevTS {
+			e.DiscardActiveRep()
+			return nil, e.State()
+		}
+		prevTS = s.TimestampNS
+		if !s.Valid {
+			continue
+		}
+		if s.TrackID == 0 {
+			e.DiscardActiveRep()
+			return nil, e.State()
+		}
+		if expectedTrackID == 0 {
+			expectedTrackID = s.TrackID
+		} else if s.TrackID != expectedTrackID {
+			e.DiscardActiveRep()
+			return nil, e.State()
+		}
+		validCount++
+	}
+	if validCount == 0 {
+		e.DiscardActiveRep()
+		return nil, e.State()
+	}
+
+	// Clear only in-flight state; preserve committed reps, bestMeanVel, and lastCommittedEndNS.
+	e.clearActiveRep()
+	e.idleHistory = e.idleHistory[:0]
+	e.pendingRep = nil
+	e.phase = model.PhaseIdle
+	e.commitHold = false
+	e.awaitFreshStart = false
+	e.resetFreshStartWatch()
+	e.lastVelZ = 0
+	e.activeTrackID = 0
+
+	var committed *model.RepMetrics
+	var finalState VBTState
+	for _, s := range samples {
+		rep, st := e.Update(s)
+		if rep != nil {
+			committed = rep
+		}
+		finalState = st
+	}
+	return committed, finalState
+}
+
+// LastCommittedAtNS returns the completion timestamp (ns) of the last committed repetition,
+// or 0 if no repetition has been committed in the current set.
+func (e *VBTEngine) LastCommittedAtNS() int64 {
+	return e.lastCommittedEndNS
 }
 
 // State returns the latest live VBT telemetry snapshot consistent with the last Update call.
@@ -243,9 +382,9 @@ func (e *VBTEngine) Flush() *model.RepMetrics {
 	if e.phase != model.PhaseConcentric || !e.hasConLowSpeed {
 		return nil
 	}
-	rep := e.finalizeConcentric()
+	rep, finalized := e.finalizeConcentric()
 	e.clearActiveRep()
-	if rep != nil {
+	if finalized {
 		e.phase = model.PhaseLockout
 	} else {
 		e.phase = model.PhaseIdle
@@ -261,6 +400,7 @@ func (e *VBTEngine) Update(sample vision.TrackSample) (*model.RepMetrics, VBTSta
 		if !sample.Locked {
 			e.lastVelZ = 0
 			e.activeTrackID = 0
+			e.resetFreshStartWatch()
 			if e.phase != model.PhaseIdle {
 				e.phase = model.PhaseIdle
 				e.clearActiveRep()
@@ -278,6 +418,7 @@ func (e *VBTEngine) Update(sample vision.TrackSample) (*model.RepMetrics, VBTSta
 			e.clearActiveRep()
 			e.idleHistory = e.idleHistory[:0]
 			e.lastVelZ = 0
+			e.resetFreshStartWatch()
 		}
 		e.activeTrackID = sample.TrackID
 	}
@@ -297,6 +438,29 @@ func (e *VBTEngine) Update(sample vision.TrackSample) (*model.RepMetrics, VBTSta
 	switch e.phase {
 	case model.PhaseIdle, model.PhaseLockout:
 		e.phase = model.PhaseIdle
+		if e.awaitFreshStart {
+			// Require consecutive stationary frames before arming the next repetition so
+			// mid-rep remnants after DiscardActiveRep cannot produce spurious counts.
+			if math.Abs(ks.velZ) <= e.cfg.StopVelocityMPS {
+				if !e.hasFreshStartLowSpeed {
+					e.hasFreshStartLowSpeed = true
+					e.freshStartLowSpeedSinceNS = ks.tsNS
+					e.freshStartLowSpeedFrames = 1
+				} else {
+					e.freshStartLowSpeedFrames++
+				}
+				e.pushIdleHistory(ks)
+				if e.freshStartLowSpeedFrames >= freshStartMinLowSpeedFrames ||
+					ks.tsNS-e.freshStartLowSpeedSinceNS >= freshStartMinDwellNS {
+					e.awaitFreshStart = false
+					e.resetFreshStartWatch()
+				}
+			} else {
+				e.resetFreshStartWatch()
+				e.idleHistory = e.idleHistory[:0]
+			}
+			break
+		}
 		if e.concentricFirst {
 			if ks.velZ > e.cfg.StartVelocityMPS {
 				e.beginConcentricFromIdle(ks)
@@ -337,15 +501,29 @@ func (e *VBTEngine) Update(sample vision.TrackSample) (*model.RepMetrics, VBTSta
 			e.hasEccLowSpeed = false
 		}
 
-		// Transition to concentric once upward velocity exceeds start threshold after sufficient descent.
+		// Transition to concentric once sustained upward motion is confirmed (filtering out
+		// 1-2 frame high-FPS pixel/velocity spikes during eccentric descent).
 		if ks.velZ > e.cfg.StartVelocityMPS {
-			if eccDrop >= e.cfg.MinROMMeters*0.5 {
-				e.eccDropM = eccDrop
-				e.transitionEccentricToConcentric()
-			} else {
-				// Minor downward jitter followed by upward return: abort to idle.
-				e.resetToIdle(ks)
+			if !e.hasEccPosVel {
+				e.hasEccPosVel = true
+				e.eccPosVelSinceNS = ks.tsNS
 			}
+			upDwellNS := ks.tsNS - e.eccPosVelSinceNS
+			riseFromMin := ks.pos.Z - e.eccSamples[e.eccMinIdx].pos.Z
+			confirmedUp := (upDwellNS >= int64(50*time.Millisecond) && riseFromMin >= 0.015) ||
+				upDwellNS >= int64(85*time.Millisecond)
+			if confirmedUp {
+				if eccDrop >= e.cfg.MinROMMeters*0.5 {
+					e.eccDropM = eccDrop
+					e.transitionEccentricToConcentric()
+				} else {
+					// Minor downward jitter followed by sustained upward return: abort to idle.
+					e.resetToIdle(ks)
+				}
+			}
+		} else {
+			e.hasEccPosVel = false
+			e.eccPosVelSinceNS = 0
 		}
 
 	case model.PhaseConcentric:
@@ -365,8 +543,9 @@ func (e *VBTEngine) Update(sample vision.TrackSample) (*model.RepMetrics, VBTSta
 
 		// Hard safety timeout for an abnormally long concentric phase.
 		if ks.tsNS-e.conStartNS > e.cfg.MaxPhaseDurationNS {
-			completed = e.finalizeConcentric()
-			e.finishConcentricPhase(completed, ks, false)
+			var finalized bool
+			completed, finalized = e.finalizeConcentric()
+			e.finishConcentricPhase(finalized, ks, false)
 			break
 		}
 
@@ -379,11 +558,36 @@ func (e *VBTEngine) Update(sample vision.TrackSample) (*model.RepMetrics, VBTSta
 		// Immediate reversal detection: significant drop from peak, small-wobble return, or active descent in lockout zone.
 		smallWobbleReturned := conROM < e.cfg.MinROMMeters && conROM > 0 && dropFromPeak >= 0.5*conROM
 		if dropFromPeak >= e.cfg.ReversalDropM || smallWobbleReturned || (inLockoutZone && ks.velZ < -e.cfg.StartVelocityMPS) {
-			completed = e.finalizeConcentric()
+			// During a paused squat/bench bottom, a tiny micro-bounce (<45% MinROMMeters) that
+			// re-settles downward before the real drive should resume PhaseEccentric preserving
+			// the observed eccentric descent instead of wiping the rep to idle.
+			if !e.concentricFirst &&
+				e.eccDropM >= e.cfg.MinROMMeters*0.5 &&
+				conROM < e.cfg.MinROMMeters*0.45 &&
+				smallWobbleReturned {
+				e.phase = model.PhaseEccentric
+				e.conSamples = e.conSamples[:0]
+				e.conStartNS = 0
+				e.conPeakIdx = 0
+				e.conPeakZ = 0
+				e.hasConLowSpeed = false
+				e.conLowSpeedSinceNS = 0
+				e.hasEccPosVel = false
+				e.eccPosVelSinceNS = 0
+				e.hasEccLowSpeed = false
+				e.eccLowSpeedSinceNS = 0
+				e.appendBoundedEcc(ks)
+				if ks.pos.Z <= e.eccSamples[e.eccMinIdx].pos.Z {
+					e.eccMinIdx = len(e.eccSamples) - 1
+				}
+				break
+			}
+			var finalized bool
+			completed, finalized = e.finalizeConcentric()
 			// Only chain directly into the next eccentric descent when a complete rep was finalized;
 			// failed partial lifts reset cleanly to idle.
-			chainNextEcc := completed != nil && !e.concentricFirst && ks.velZ < -e.cfg.StartVelocityMPS
-			e.finishConcentricPhase(completed, ks, chainNextEcc)
+			chainNextEcc := finalized && !e.concentricFirst && ks.velZ < -e.cfg.StartVelocityMPS
+			e.finishConcentricPhase(finalized, ks, chainNextEcc)
 			break
 		}
 
@@ -400,15 +604,17 @@ func (e *VBTEngine) Update(sample vision.TrackSample) (*model.RepMetrics, VBTSta
 			}
 
 			if inLockoutZone && dwellNS >= confirmNS {
-				completed = e.finalizeConcentric()
-				e.finishConcentricPhase(completed, ks, false)
+				var finalized bool
+				completed, finalized = e.finalizeConcentric()
+				e.finishConcentricPhase(finalized, ks, false)
 			} else if conROM < e.cfg.MinROMMeters*0.5 && dwellNS >= e.cfg.LockoutConfirmNS {
 				// Tiny sub-threshold jitter that stalled without real travel: abort cleanly to idle.
 				e.resetToIdle(ks)
 			} else if !inLockoutZone && dwellNS >= e.cfg.StickingPointTimeoutNS {
 				// Sticking-point grind exceeded maximum timeout: finalize if valid ROM else reset.
-				completed = e.finalizeConcentric()
-				e.finishConcentricPhase(completed, ks, false)
+				var finalized bool
+				completed, finalized = e.finalizeConcentric()
+				e.finishConcentricPhase(finalized, ks, false)
 			}
 		} else {
 			e.hasConLowSpeed = false
@@ -435,7 +641,7 @@ func (e *VBTEngine) resetToIdle(ks kinSample) {
 	e.pushIdleHistory(ks)
 }
 
-func (e *VBTEngine) finishConcentricPhase(completed *model.RepMetrics, ks kinSample, chainNextEcc bool) {
+func (e *VBTEngine) finishConcentricPhase(finalized bool, ks kinSample, chainNextEcc bool) {
 	// Capture the peak sample before clearing active buffers if chaining immediately into the next descent.
 	var peakAnchor kinSample
 	hasPeakAnchor := false
@@ -455,7 +661,7 @@ func (e *VBTEngine) finishConcentricPhase(completed *model.RepMetrics, ks kinSam
 		return
 	}
 
-	if completed != nil {
+	if finalized {
 		e.phase = model.PhaseLockout
 	} else {
 		e.phase = model.PhaseIdle
@@ -594,6 +800,14 @@ func (e *VBTEngine) transitionEccentricToConcentric() {
 	e.conSamples = append(e.conSamples[:0], e.eccSamples[fromIdx:]...)
 	e.conPeakIdx = len(e.conSamples) - 1
 	e.conPeakZ = e.conSamples[e.conPeakIdx].pos.Z
+	for i := 0; i < len(e.conSamples); i++ {
+		if e.conSamples[i].pos.Z >= e.conPeakZ {
+			e.conPeakZ = e.conSamples[i].pos.Z
+			e.conPeakIdx = i
+		}
+	}
+	e.hasEccPosVel = false
+	e.eccPosVelSinceNS = 0
 	for i := range e.conSamples {
 		if e.conSamples[i].pos.Z >= e.conPeakZ {
 			e.conPeakZ = e.conSamples[i].pos.Z
@@ -602,9 +816,9 @@ func (e *VBTEngine) transitionEccentricToConcentric() {
 	}
 }
 
-func (e *VBTEngine) finalizeConcentric() *model.RepMetrics {
+func (e *VBTEngine) finalizeConcentric() (*model.RepMetrics, bool) {
 	if len(e.conSamples) < 2 || e.conPeakIdx <= 0 {
-		return nil
+		return nil, false
 	}
 
 	// Build a zero-phase velocity view via central differences of filtered position when sufficient
@@ -645,12 +859,12 @@ func (e *VBTEngine) finalizeConcentric() *model.RepMetrics {
 	romM := zEnd - zStart
 	conDurNS := int64(math.Round(tEndNS - tStartNS))
 	if romM < e.cfg.MinROMMeters || conDurNS < e.cfg.MinConcentricDurationNS || lastPosIdx < firstPosIdx {
-		return nil
+		return nil, false
 	}
 	// Enforce unified full-rep completion criteria across all exit paths (lockout confirm, reversal,
 	// sticking timeout, max-phase timeout, and Flush): failed partial eccentric-first lifts are rejected.
 	if !e.isInLockoutZone(romM) {
-		return nil
+		return nil, false
 	}
 
 	conDurSec := (tEndNS - tStartNS) / float64(time.Second)
@@ -724,16 +938,7 @@ func (e *VBTEngine) finalizeConcentric() *model.RepMetrics {
 		}
 	}
 
-	if meanVel > e.bestMeanVel {
-		e.bestMeanVel = meanVel
-	}
-	vlPct := 0.0
-	if e.bestMeanVel > 0 && meanVel < e.bestMeanVel {
-		vlPct = (e.bestMeanVel - meanVel) / e.bestMeanVel * 100.0
-	}
-
 	rep := model.RepMetrics{
-		RepIndex:             len(e.reps) + 1,
 		MeanVelocityMPS:      meanVel,
 		PeakVelocityMPS:      peakVel,
 		MeanPowerW:           meanPower,
@@ -741,18 +946,64 @@ func (e *VBTEngine) finalizeConcentric() *model.RepMetrics {
 		ROMMeters:            romM,
 		ConcentricDurationNS: conDurNS,
 		EccentricDurationNS:  eccDurNS,
-		VelocityLossPct:      vlPct,
 		BarPath:              downsampleVec3(e.repPath, e.cfg.MaxBarPathPoints),
 		CompletedAtNS:        int64(math.Round(tEndNS)),
 	}
 
+	// Ignore duplicate repetitions whose completion timestamp does not advance past the last commit.
+	if e.lastCommittedEndNS > 0 && rep.CompletedAtNS <= e.lastCommittedEndNS {
+		return nil, true
+	}
+
+	// Hold unverified repetitions in pendingRep without mutating committed set statistics.
+	if e.commitHold {
+		if e.pendingRep == nil {
+			staged := cloneRepMetrics(rep)
+			e.pendingRep = &staged
+		}
+		return nil, true
+	}
+
+	committed := e.commitRep(rep)
+	return committed, committed != nil
+}
+
+func (e *VBTEngine) commitRep(rep model.RepMetrics) *model.RepMetrics {
+	if e.lastCommittedEndNS > 0 && rep.CompletedAtNS <= e.lastCommittedEndNS {
+		return nil
+	}
+
+	if rep.MeanVelocityMPS > e.bestMeanVel {
+		e.bestMeanVel = rep.MeanVelocityMPS
+	}
+	vlPct := 0.0
+	if e.bestMeanVel > 0 && rep.MeanVelocityMPS < e.bestMeanVel {
+		vlPct = (e.bestMeanVel - rep.MeanVelocityMPS) / e.bestMeanVel * 100.0
+	}
+
+	rep = cloneRepMetrics(rep)
+	rep.RepIndex = len(e.reps) + 1
+	rep.VelocityLossPct = vlPct
+
 	e.reps = append(e.reps, rep)
-	e.latestMeanVel = meanVel
+	e.latestMeanVel = rep.MeanVelocityMPS
 	e.latestVLPct = vlPct
 	if len(e.reps) >= 2 && e.setCfg.VelocityLossThresholdPct > 0 && vlPct >= e.setCfg.VelocityLossThresholdPct {
 		e.stopRec = true
 	}
-	return &rep
+	e.lastCommittedEndNS = rep.CompletedAtNS
+
+	out := cloneRepMetrics(rep)
+	return &out
+}
+
+func cloneRepMetrics(rep model.RepMetrics) model.RepMetrics {
+	if len(rep.BarPath) > 0 {
+		path := make([]model.Vec3, len(rep.BarPath))
+		copy(path, rep.BarPath)
+		rep.BarPath = path
+	}
+	return rep
 }
 
 // interpolateConcentricStart locates the exact sub-frame bottom turnaround (v=0) and true minimum Z.
