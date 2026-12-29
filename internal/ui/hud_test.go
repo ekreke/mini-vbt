@@ -320,6 +320,92 @@ func TestHUDRenderModesAndZeroAlloc(t *testing.T) {
 	t.Logf("HUDRenderer.Render(640x480) average frame time: %v", avg)
 }
 
+func TestHUDRealtimeBadgeAndCoachToastZeroAlloc(t *testing.T) {
+	r := NewHUDRenderer(640, 480)
+	src := makeSyntheticGymFrame(640, 480)
+
+	// Capture baseline pixels without AI LIVE badge or CoachToast.
+	baseState := sampleLiveHUDState(false)
+	baseOut := r.Render(640, 480, src, baseState)
+	baseSnap := make([]byte, len(baseOut))
+	copy(baseSnap, baseOut)
+
+	// Render with RealtimeActive + normal CoachToast.
+	normalState := sampleLiveHUDState(false)
+	normalState.RealtimeActive = true
+	normalState.CoachToast = "NEXT: 95KG REST 120S"
+	normalState.CoachToastUrgent = false
+	normalOut := r.Render(640, 480, src, normalState)
+	normalSnap := make([]byte, len(normalOut))
+	copy(normalSnap, normalOut)
+
+	// Verify top bar AI LIVE badge region (x: 430..540, y: 7..29) changed pixels.
+	if !regionDiffers(baseSnap, normalSnap, 640, 430, 7, 110, 22) {
+		t.Fatal("expected RealtimeActive=true to render AI LIVE badge left of EXIT button")
+	}
+	// Verify CoachToast region (x: 12..628, y: 66..96) changed pixels.
+	if !regionDiffers(baseSnap, normalSnap, 640, 12, 66, 616, 30) {
+		t.Fatal("expected normal CoachToast to render banner below top bar")
+	}
+	// Verify EXIT button region remained untouched by AI LIVE badge.
+	ex := r.ButtonRect(ButtonExit)
+	if regionDiffers(baseSnap, normalSnap, 640, ex.X, ex.Y, ex.W, ex.H) {
+		t.Fatal("expected EXIT button pixels to remain unmodified when RealtimeActive=true")
+	}
+
+	// Render with urgent CoachToast and verify visual difference from normal toast.
+	urgentState := sampleLiveHUDState(false)
+	urgentState.RealtimeActive = true
+	urgentState.CoachToast = "VL 22% STOP!"
+	urgentState.CoachToastUrgent = true
+	urgentOut := r.Render(640, 480, src, urgentState)
+	urgentSnap := make([]byte, len(urgentOut))
+	copy(urgentSnap, urgentOut)
+
+	if !regionDiffers(normalSnap, urgentSnap, 640, 12, 66, 616, 30) {
+		t.Fatal("expected urgent CoachToast to differ visually from normal CoachToast")
+	}
+
+	// Render an overly long ASCII toast string to verify clean clipping without panic or allocation.
+	longState := sampleLiveHUDState(false)
+	longState.RealtimeActive = true
+	longState.CoachToast = "KEEP CHEST PROUD AND DRIVE EXPLOSIVELY THROUGH MIDFOOT ON EVERY SINGLE CONCENTRIC REP"
+	longState.CoachToastUrgent = false
+	r.Render(640, 480, src, longState)
+
+	// Verify CoachToast is suppressed while QR modal is active.
+	qrWithoutToast := sampleLiveHUDState(true)
+	qrWithoutToast.RealtimeActive = true
+	qr1 := r.Render(640, 480, src, qrWithoutToast)
+	qrSnap1 := make([]byte, len(qr1))
+	copy(qrSnap1, qr1)
+
+	qrWithToast := qrWithoutToast
+	qrWithToast.CoachToast = "SHOULD BE HIDDEN UNDER QR"
+	qrWithToast.CoachToastUrgent = true
+	qr2 := r.Render(640, 480, src, qrWithToast)
+	if regionDiffers(qrSnap1, qr2, 640, 12, 66, 616, 30) {
+		t.Fatal("expected CoachToast to be suppressed when ShowQR=true")
+	}
+
+	// Verify zero heap allocations across normal, urgent, and truncated toast renders.
+	if allocs := testing.AllocsPerRun(20, func() {
+		r.Render(640, 480, src, normalState)
+	}); allocs != 0 {
+		t.Errorf("expected 0 allocs/op for RealtimeActive + normal CoachToast, got %.1f", allocs)
+	}
+	if allocs := testing.AllocsPerRun(20, func() {
+		r.Render(640, 480, src, urgentState)
+	}); allocs != 0 {
+		t.Errorf("expected 0 allocs/op for RealtimeActive + urgent CoachToast, got %.1f", allocs)
+	}
+	if allocs := testing.AllocsPerRun(20, func() {
+		r.Render(640, 480, src, longState)
+	}); allocs != 0 {
+		t.Errorf("expected 0 allocs/op for RealtimeActive + truncated long CoachToast, got %.1f", allocs)
+	}
+}
+
 // TestHUDPreview generates visual inspection PNGs under .maixpy/ when VBT_WRITE_HUD_PREVIEW=1.
 func TestHUDPreview(t *testing.T) {
 	if os.Getenv("VBT_WRITE_HUD_PREVIEW") != "1" {
@@ -426,6 +512,20 @@ func countNonZeroBytes(b []byte) int {
 		}
 	}
 	return n
+}
+
+func regionDiffers(a, b []byte, w, x, y, rw, rh int) bool {
+	stride := w * 3
+	for py := y; py < y+rh; py++ {
+		off := py*stride + x*3
+		end := off + rw*3
+		for idx := off; idx < end; idx++ {
+			if a[idx] != b[idx] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func writeRGB24PNG(path string, w, h int, rgb []byte) error {

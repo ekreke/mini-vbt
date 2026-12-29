@@ -183,6 +183,113 @@
           }
         }
       }
+    },
+    {
+      "name": "capture_snapshot",
+      "description": "抓取当前摄像头实时画面快照，用于动作姿态评估与视觉教练上下文。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/capture_snapshot",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string",
+            "description": "可选快照标签（例如 \"live\"）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "prescribe_next_set",
+      "description": "基于近期速度、VL% 与恢复状态自动计算下一组推荐负荷与速度区间，可选直接应用配置。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/prescribe_next_set",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "apply": {
+            "type": "boolean",
+            "description": "为 true 时将推荐配置直接应用到下一组训练（默认 false）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "analyze_set_form",
+      "description": "对指定或最近一组训练执行动作规范性与运动学姿态分析。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/analyze_set_form",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "可选会话 ID，留空则默认当前或最近会话。"
+          },
+          "set_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "可选组号（从 1 开始，0 表示最近一组）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "speak_cue",
+      "description": "通过设备扬声器播报简短的语音教练提示。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/speak_cue",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "description": "待播报的非空语音提示文本（不超过 240 字符）。"
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["normal", "urgent"],
+            "description": "播报优先级（默认 \"normal\"）。"
+          }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "get_health_readiness",
+      "description": "从 Google Health 获取当日恢复准备度指标（睡眠、HRV、静息心率等）。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/get_health_readiness",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "refresh": {
+            "type": "boolean",
+            "description": "为 true 时强制刷新 Google Health 最新数据（默认 false）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "sync_session_to_google_health",
+      "description": "将已完成训练会话同步至 Google Health，或重试所有待同步会话。",
+      "endpoint": "http://127.0.0.1:8080/harness/tools/sync_session_to_google_health",
+      "method": "POST",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "可选待同步会话 ID。"
+          },
+          "retry_all": {
+            "type": "boolean",
+            "description": "为 true 时重试所有待同步的训练会话（默认 false）。"
+          }
+        }
+      }
     }
   ]
 }

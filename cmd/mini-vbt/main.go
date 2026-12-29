@@ -19,10 +19,10 @@ func main() {
 	// Keep Go heap RSS well within the 45 MB embedded budget on Songguo (512 MB RAM)
 	// unless overridden explicitly by environment variables.
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(35)
+		debug.SetGCPercent(20)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(15 << 20)
+		debug.SetMemoryLimit(9 << 20)
 	}
 
 	var (
@@ -40,6 +40,10 @@ func main() {
 		replayDir     = flag.String("replay-dir", "", "Override offline replay directory")
 		replayAnn     = flag.String("replay-annotations", "", "Override replay JSONL annotations path")
 		enableLCD     = flag.Bool("lcd", false, "Enable on-device 640x480 LCD HUD and touch/key controls")
+		boardAudio    = flag.Bool("board-audio", false, "Enable on-device ALSA speaker playback alongside Web audio cues")
+		llmProvider   = flag.String("llm-provider", "", "Override LLM provider (mock | map | openai_compat)")
+		googleHealth  = flag.String("google-health", "", "Override Google Health mode (off | auto | mock | google_v4)")
+		googleProxy   = flag.String("google-proxy", "", "Optional HTTP proxy URL dedicated to Google Health API traffic")
 		grpcAddr      = flag.String("grpc-addr", "", "Override gRPC listen address (e.g. :50051)")
 		httpAddr      = flag.String("http-addr", "", "Override HTTP gateway/harness/web listen address (e.g. :8080)")
 		sqlitePath    = flag.String("sqlite-path", "", "Override SQLite database path")
@@ -95,6 +99,18 @@ func main() {
 	}
 	if setFlags["lcd"] {
 		cfg.EnableLCD = *enableLCD
+	}
+	if setFlags["board-audio"] && *boardAudio {
+		cfg.Audio.Mode = model.AudioModeBoth
+	}
+	if setFlags["llm-provider"] {
+		cfg.LLM.Provider = model.LLMProviderKind(*llmProvider)
+	}
+	if setFlags["google-health"] {
+		cfg.GoogleHealth.Provider = model.GoogleHealthProviderKind(*googleHealth)
+	}
+	if setFlags["google-proxy"] {
+		cfg.GoogleHealth.ProxyURL = *googleProxy
 	}
 	if setFlags["grpc-addr"] {
 		cfg.GRPCAddr = *grpcAddr

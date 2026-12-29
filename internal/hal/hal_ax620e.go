@@ -436,6 +436,21 @@ func (n *AX620ENPU) Close() error {
 	return nil
 }
 
+// NewAX620ENPUOnly initializes only the native AX620E NPU (without opening the camera or IMU),
+// allowing on-board replay pipelines to run real YOLO11n-Pose multi-person inference.
+func NewAX620ENPUOnly(ctx context.Context, cfg AX620EConfig) (NPU, error) {
+	poseModelPath := strings.TrimSpace(cfg.PoseModelPath)
+	if poseModelPath == "" {
+		poseModelPath = model.DefaultPoseModelPath
+	}
+	npu := NewAX620ENPU(cfg)
+	if err := npu.LoadModel(ctx, poseModelPath); err != nil {
+		_ = npu.Close()
+		return nil, err
+	}
+	return npu, nil
+}
+
 // NewAX620EBundle initializes the native AX620E hardware bundle (BusyLock, Camera, NPU, and optional IMU).
 // On any initialization failure, all partially opened resources and the BusyLock are released cleanly.
 func NewAX620EBundle(ctx context.Context, cfg AX620EConfig, clk clock.Clock) (*Bundle, error) {

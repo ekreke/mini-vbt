@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"github.com/ekreke/mini-vbt/internal/llm"
 	"github.com/ekreke/mini-vbt/internal/model"
@@ -25,7 +27,18 @@ var (
 const (
 	defaultHarnessHistoryLimit = 20
 	maxHarnessHistoryLimit     = 200
+	maxSpeakCueRunes           = 240
 )
+
+// AgentDeps provides optional callback hooks for vision, coaching, audio, and Google Health tools.
+type AgentDeps struct {
+	CaptureSnapshot           func(ctx context.Context) (any, error)
+	PrescribeNextSet          func(ctx context.Context, apply bool) (any, error)
+	AnalyzeSetForm            func(ctx context.Context, sessionID string, setIndex int) (any, error)
+	SpeakCue                  func(ctx context.Context, text string, priority string) (any, error)
+	GetHealthReadiness        func(ctx context.Context, refresh bool) (any, error)
+	SyncSessionToGoogleHealth func(ctx context.Context, sessionID string, retryAll bool) (any, error)
+}
 
 // TelemetryPublisher broadcasts live telemetry updates triggered by tool actions (e.g. StartSet/StopSet).
 type TelemetryPublisher interface {
@@ -46,10 +59,12 @@ type ToolSpec struct {
 // Registry stores all callable VBT/ROM tools exposed to O5 Harness HTTP actions, MCP clients,
 // and multimodal LLM ToolCall loops.
 type Registry struct {
-	mgr   *session.Manager
-	pub   TelemetryPublisher
-	order []string
-	tools map[string]ToolSpec
+	mgr    *session.Manager
+	pub    TelemetryPublisher
+	depsMu sync.RWMutex
+	deps   AgentDeps
+	order  []string
+	tools  map[string]ToolSpec
 }
 
 // NewRegistry builds a Registry backed by session.Manager and an optional TelemetryPublisher.
@@ -64,6 +79,19 @@ func NewRegistry(mgr *session.Manager, pub TelemetryPublisher) (*Registry, error
 	}
 	r.registerBuiltinTools()
 	return r, nil
+}
+
+// SetAgentDeps installs or replaces optional callback hooks for vision, coaching, audio, and Google Health tools.
+func (r *Registry) SetAgentDeps(deps AgentDeps) {
+	r.depsMu.Lock()
+	r.deps = deps
+	r.depsMu.Unlock()
+}
+
+func (r *Registry) agentDeps() AgentDeps {
+	r.depsMu.RLock()
+	defer r.depsMu.RUnlock()
+	return r.deps
 }
 
 // List returns all registered tools in deterministic registration order.
@@ -237,6 +265,82 @@ func (r *Registry) registerBuiltinTools() {
 			}
 		}`),
 		handler: r.handleQueryHistory,
+	})
+
+	r.register(ToolSpec{
+		Name:        "capture_snapshot",
+		Description: "Capture a live camera frame snapshot for visual form inspection or coaching context.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"tag": {"type": "string", "description": "Optional snapshot tag (e.g. \"live\")."}
+			}
+		}`),
+		handler: r.handleCaptureSnapshot,
+	})
+
+	r.register(ToolSpec{
+		Name:        "prescribe_next_set",
+		Description: "Compute an auto-regulated load and velocity target prescription for the next set, optionally applying it.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"apply": {"type": "boolean", "description": "Apply the prescribed configuration to the next training set when true (default false)."}
+			}
+		}`),
+		handler: r.handlePrescribeNextSet,
+	})
+
+	r.register(ToolSpec{
+		Name:        "analyze_set_form",
+		Description: "Run multimodal form and kinematic quality analysis for a specific or latest training set.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"session_id": {"type": "string", "description": "Optional session ID; defaults to the active or latest session."},
+				"set_index": {"type": "integer", "minimum": 0, "description": "Optional 1-based set index; 0 selects the latest set."}
+			}
+		}`),
+		handler: r.handleAnalyzeSetForm,
+	})
+
+	r.register(ToolSpec{
+		Name:        "speak_cue",
+		Description: "Speak a short audio coaching cue through the device speaker.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"text": {"type": "string", "minLength": 1, "maxLength": 240, "description": "Non-empty coaching cue text (up to 240 characters)."},
+				"priority": {"type": "string", "enum": ["normal", "urgent"], "description": "Speech playback priority (default \"normal\")."}
+			},
+			"required": ["text"]
+		}`),
+		handler: r.handleSpeakCue,
+	})
+
+	r.register(ToolSpec{
+		Name:        "get_health_readiness",
+		Description: "Fetch daily physiological readiness metrics (sleep, HRV, resting HR) from Google Health.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"refresh": {"type": "boolean", "description": "Force a fresh fetch from Google Health when true (default false)."}
+			}
+		}`),
+		handler: r.handleGetHealthReadiness,
+	})
+
+	r.register(ToolSpec{
+		Name:        "sync_session_to_google_health",
+		Description: "Sync a completed training session or retry all pending sessions to Google Health.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"session_id": {"type": "string", "description": "Optional session ID to sync."},
+				"retry_all": {"type": "boolean", "description": "Retry all pending Google Health session uploads when true (default false)."}
+			}
+		}`),
+		handler: r.handleSyncSessionToGoogleHealth,
 	})
 }
 
@@ -464,4 +568,135 @@ func (r *Registry) handleQueryHistory(ctx context.Context, rawArgs json.RawMessa
 		"sets":  sets,
 		"count": len(sets),
 	}, nil
+}
+
+func (r *Registry) handleCaptureSnapshot(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Tag string `json:"tag"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	deps := r.agentDeps()
+	if deps.CaptureSnapshot == nil {
+		return map[string]any{
+			"available": false,
+			"message":   "camera snapshot is not wired",
+		}, nil
+	}
+	return deps.CaptureSnapshot(ctx)
+}
+
+func (r *Registry) handlePrescribeNextSet(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Apply bool `json:"apply"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	deps := r.agentDeps()
+	if deps.PrescribeNextSet == nil {
+		return map[string]any{
+			"available": false,
+			"message":   "next-set prescription is not wired",
+		}, nil
+	}
+	res, err := deps.PrescribeNextSet(ctx, args.Apply)
+	if err != nil {
+		return nil, err
+	}
+	if args.Apply {
+		r.publishLive()
+	}
+	return res, nil
+}
+
+func (r *Registry) handleAnalyzeSetForm(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		SessionID string `json:"session_id"`
+		SetIndex  int    `json:"set_index"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	if args.SetIndex < 0 {
+		return nil, fmt.Errorf("%w: set_index must be >= 0", ErrInvalidArguments)
+	}
+	deps := r.agentDeps()
+	if deps.AnalyzeSetForm == nil {
+		return map[string]any{
+			"available": false,
+			"message":   "set form analysis is not wired",
+		}, nil
+	}
+	return deps.AnalyzeSetForm(ctx, strings.TrimSpace(args.SessionID), args.SetIndex)
+}
+
+func (r *Registry) handleSpeakCue(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Text     string `json:"text"`
+		Priority string `json:"priority"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	text := strings.TrimSpace(args.Text)
+	if text == "" {
+		return nil, fmt.Errorf("%w: text must not be empty", ErrInvalidArguments)
+	}
+	if utf8.RuneCountInString(text) > maxSpeakCueRunes {
+		return nil, fmt.Errorf("%w: text must be <= %d characters", ErrInvalidArguments, maxSpeakCueRunes)
+	}
+	priority := strings.TrimSpace(args.Priority)
+	if priority == "" {
+		priority = "normal"
+	}
+	switch priority {
+	case "normal", "urgent":
+	default:
+		return nil, fmt.Errorf("%w: priority must be \"normal\" or \"urgent\"", ErrInvalidArguments)
+	}
+	deps := r.agentDeps()
+	if deps.SpeakCue == nil {
+		return map[string]any{
+			"available": false,
+			"message":   "voice cue playback is not wired",
+		}, nil
+	}
+	return deps.SpeakCue(ctx, text, priority)
+}
+
+func (r *Registry) handleGetHealthReadiness(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Refresh bool `json:"refresh"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	deps := r.agentDeps()
+	if deps.GetHealthReadiness == nil {
+		return map[string]any{
+			"available": false,
+			"message":   "google health readiness is not wired",
+		}, nil
+	}
+	return deps.GetHealthReadiness(ctx, args.Refresh)
+}
+
+func (r *Registry) handleSyncSessionToGoogleHealth(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		SessionID string `json:"session_id"`
+		RetryAll  bool   `json:"retry_all"`
+	}
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	deps := r.agentDeps()
+	if deps.SyncSessionToGoogleHealth == nil {
+		return map[string]any{
+			"available": false,
+			"message":   "google health sync is not wired",
+		}, nil
+	}
+	return deps.SyncSessionToGoogleHealth(ctx, strings.TrimSpace(args.SessionID), args.RetryAll)
 }

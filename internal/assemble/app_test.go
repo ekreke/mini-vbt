@@ -1323,3 +1323,132 @@ func TestLCDController_TouchButtonsAndExit(t *testing.T) {
 		t.Fatalf("expected app2 display and input to close cleanly on key exit: dispClosed=%v inputClosed=%v", disp2Closed, input2Closed)
 	}
 }
+
+func TestApp_CoachAgentAndGoogleHealthOfflineResilience(t *testing.T) {
+	ctx := context.Background()
+	cfg := model.DefaultAppConfig()
+	cfg.HALMode = model.HALModeMock
+	cfg.SQLitePath = ":memory:"
+	cfg.GRPCAddr = "127.0.0.1:0"
+	cfg.HTTPAddr = "127.0.0.1:0"
+	cfg.GoogleHealth.Provider = model.GoogleHealthProviderAuto
+	cfg.GoogleHealth.StateFile = filepath.Join(t.TempDir(), "gh_state.json")
+
+	app, err := NewApp(ctx, cfg, "v0.7.0-agent-health-test")
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatalf("App.Start failed: %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = app.Stop(stopCtx)
+	}()
+
+	base := "http://" + app.HTTPAddr()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. Existing /v1/health liveness endpoint remains intact alongside /v1/health/google/*.
+	resp, err := client.Get(base + "/v1/health")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/health failed: resp=%v err=%v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// 2. /harness/tools exposes all 14 tools (8 core + 4 coach/vision + 2 Google Health).
+	toolsResp, err := client.Get(base + "/harness/tools")
+	if err != nil || toolsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /harness/tools failed: resp=%v err=%v", toolsResp, err)
+	}
+	var toolsPayload struct {
+		Tools []map[string]any `json:"tools"`
+	}
+	if err := json.NewDecoder(toolsResp.Body).Decode(&toolsPayload); err != nil {
+		t.Fatalf("decode /harness/tools failed: %v", err)
+	}
+	_ = toolsResp.Body.Close()
+	if len(toolsPayload.Tools) != 14 {
+		t.Fatalf("expected 14 harness tools, got %d", len(toolsPayload.Tools))
+	}
+
+	// 3. Local Google Health ingest feeds both ReadinessSnapshot and session.HRProvider (RecoveryAdvisor).
+	ingestResp, err := client.Post(base+"/v1/health/ingest", "application/json", strings.NewReader(`{
+		"latest_hr_bpm": 124,
+		"resting_hr_bpm": 56,
+		"hrv_rmssd_ms": 62,
+		"sleep_duration_min": 420,
+		"source": "test_companion"
+	}`))
+	if err != nil || ingestResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/health/ingest failed: resp=%v err=%v", ingestResp, err)
+	}
+	_ = ingestResp.Body.Close()
+
+	// 4. REST /v1/agent/chat works offline/mock and executes real harness tools.
+	chatResp, err := client.Post(base+"/v1/agent/chat", "application/json", strings.NewReader(`{
+		"message": "帮我把深蹲重量调到 95kg"
+	}`))
+	if err != nil || chatResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/agent/chat failed: resp=%v err=%v", chatResp, err)
+	}
+	var chatResult struct {
+		Reply         string           `json:"reply"`
+		ExecutedTools []map[string]any `json:"executed_tools"`
+	}
+	if err := json.NewDecoder(chatResp.Body).Decode(&chatResult); err != nil {
+		t.Fatalf("decode /v1/agent/chat failed: %v", err)
+	}
+	_ = chatResp.Body.Close()
+	if strings.TrimSpace(chatResult.Reply) == "" || len(chatResult.ExecutedTools) == 0 {
+		t.Fatalf("expected non-empty reply and executed tool traces, got %+v", chatResult)
+	}
+
+	// 5. Completing a session without Google OAuth queues the workout safely in the persistent outbox.
+	startResp, err := client.Post(base+"/v1/training/sets:start", "application/json", strings.NewReader(`{"session_id":"sess-gh-outbox"}`))
+	if err != nil || startResp.StatusCode != http.StatusOK {
+		t.Fatalf("start set failed: resp=%v err=%v", startResp, err)
+	}
+	_ = startResp.Body.Close()
+
+	stopResp, err := client.Post(base+"/v1/training/sets:stop", "application/json", strings.NewReader(`{"session_id":"sess-gh-outbox"}`))
+	if err != nil || stopResp.StatusCode != http.StatusOK {
+		t.Fatalf("stop set failed: resp=%v err=%v", stopResp, err)
+	}
+	_ = stopResp.Body.Close()
+
+	endResp, err := client.Post(base+"/v1/training/sessions:end", "application/json", strings.NewReader(`{"session_id":"sess-gh-outbox"}`))
+	if err != nil || endResp.StatusCode != http.StatusOK {
+		t.Fatalf("end session failed: resp=%v err=%v", endResp, err)
+	}
+	_ = endResp.Body.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	pending := 0
+	for time.Now().Before(deadline) {
+		stResp, err := client.Get(base + "/v1/health/google/status")
+		if err == nil && stResp.StatusCode == http.StatusOK {
+			var st struct {
+				PendingOutboxCount int `json:"pending_outbox_count"`
+			}
+			_ = json.NewDecoder(stResp.Body).Decode(&st)
+			_ = stResp.Body.Close()
+			if st.PendingOutboxCount >= 1 {
+				pending = st.PendingOutboxCount
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if pending < 1 {
+		t.Fatalf("expected ended session to be queued in persistent Google Health outbox, got pending=%d", pending)
+	}
+
+	// 6. Realtime status endpoint responds cleanly.
+	rtResp, err := client.Get(base + "/v1/agent/realtime/status")
+	if err != nil || rtResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/agent/realtime/status failed: resp=%v err=%v", rtResp, err)
+	}
+	_ = rtResp.Body.Close()
+}

@@ -18,6 +18,7 @@ testdata/replays/*
 # Local configs, secrets, and runtime databases
 configs/mini-vbt.yaml
 configs/o5_tools.json
+data/*google_health*.json
 *.db
 *.db-shm
 *.db-wal

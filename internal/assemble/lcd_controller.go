@@ -43,25 +43,29 @@ type LCDController struct {
 
 	renderMu sync.Mutex
 
-	mu            sync.Mutex
-	dashboardURL  string
-	touchDebounce time.Duration
-	latestW       int
-	latestH       int
-	latestRGB     []byte
-	plateBox      ui.OverlayBox
-	scaleValid    bool
-	ppm           float64
-	fps           float64
-	trail         []model.Vec2
-	invalidFrames int
-	hasSetKey     bool
-	lastSessionID string
-	lastSetIndex  int
-	lastSetActive bool
-	lastPushTime  time.Time
-	showQR        bool
-	lastTouchTime time.Time
+	mu               sync.Mutex
+	dashboardURL     string
+	touchDebounce    time.Duration
+	latestW          int
+	latestH          int
+	latestRGB        []byte
+	plateBox         ui.OverlayBox
+	scaleValid       bool
+	ppm              float64
+	fps              float64
+	trail            []model.Vec2
+	invalidFrames    int
+	hasSetKey        bool
+	lastSessionID    string
+	lastSetIndex     int
+	lastSetActive    bool
+	lastPushTime     time.Time
+	showQR           bool
+	lastTouchTime    time.Time
+	realtimeActive   bool
+	coachToast       string
+	coachToastUrgent bool
+	coachToastUntil  time.Time
 
 	// Reusable render-loop scratch slices to keep steady-state rendering allocation-free.
 	renderCopy []byte
@@ -461,6 +465,13 @@ func (c *LCDController) RenderOnce() {
 	fps := c.fps
 	showQR := c.showQR
 	dashboardURL := c.dashboardURL
+	realtimeActive := c.realtimeActive
+	coachToast := ""
+	coachToastUrgent := false
+	if c.coachToast != "" && (c.coachToastUntil.IsZero() || time.Now().Before(c.coachToastUntil)) {
+		coachToast = c.coachToast
+		coachToastUrgent = c.coachToastUrgent
+	}
 
 	nRGB := len(c.latestRGB)
 	if nRGB > 0 {
@@ -520,6 +531,9 @@ func (c *LCDController) RenderOnce() {
 		ShowQR:           showQR,
 		PlateBox:         plateBox,
 		Trail:            c.trailCopy,
+		RealtimeActive:   realtimeActive,
+		CoachToast:       coachToast,
+		CoachToastUrgent: coachToastUrgent,
 	}
 
 	buf := c.renderer.Render(srcW, srcH, c.renderCopy, state)
@@ -618,6 +632,40 @@ func (c *LCDController) HandleButton(ctx context.Context, btn ui.ButtonID) {
 func (c *LCDController) TriggerExit() {
 	if c.onExit != nil {
 		c.onExit()
+	}
+}
+
+// SetCoachToast displays a temporary coaching toast banner on the LCD HUD.
+func (c *LCDController) SetCoachToast(text string, urgent bool, ttl time.Duration) {
+	if c == nil {
+		return
+	}
+	if ttl <= 0 {
+		ttl = 6 * time.Second
+	}
+	c.mu.Lock()
+	c.coachToast = strings.TrimSpace(text)
+	c.coachToastUrgent = urgent
+	if c.coachToast == "" {
+		c.coachToastUntil = time.Time{}
+	} else {
+		c.coachToastUntil = time.Now().Add(ttl)
+	}
+	c.mu.Unlock()
+	c.SignalRender()
+}
+
+// SetRealtimeActive updates whether the full-duplex AI coach indicator badge is shown on the LCD HUD.
+func (c *LCDController) SetRealtimeActive(active bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	changed := c.realtimeActive != active
+	c.realtimeActive = active
+	c.mu.Unlock()
+	if changed {
+		c.SignalRender()
 	}
 }
 

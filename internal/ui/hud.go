@@ -82,6 +82,9 @@ type HUDState struct {
 	PixelsPerMeter   float64
 	DashboardURL     string
 	ShowQR           bool
+	RealtimeActive   bool
+	CoachToast       string
+	CoachToastUrgent bool
 	PlateBox         OverlayBox
 	Trail            []model.Vec2
 }
@@ -107,6 +110,9 @@ type HUDRenderer struct {
 
 	// Tracks whether the most recent rendered frame displayed the QR modal overlay.
 	lastShowQR bool
+
+	// Monotonic frame counter driving subtle non-allocating HUD animations (e.g. AI LIVE dot pulse).
+	frameCount uint64
 
 	// Reusable formatting scratch buffer for zero-allocation numeric rendering.
 	scratch [64]byte
@@ -203,17 +209,23 @@ func (r *HUDRenderer) Render(srcW, srcH int, srcRGB []byte, state HUDState) []by
 	// Step 3: Draw semi-transparent top status bar + EXIT button.
 	r.drawTopBar(state)
 
-	// Step 4: Draw semi-transparent bottom telemetry strip.
+	// Step 4: Draw CoachToast banner below the top bar when QR modal is hidden.
+	if !state.ShowQR && state.CoachToast != "" {
+		r.drawCoachToast(state.CoachToast, state.CoachToastUrgent)
+	}
+
+	// Step 5: Draw semi-transparent bottom telemetry strip.
 	r.drawTelemetryStrip(state)
 
-	// Step 5: Draw solid bottom touch control bar with START/STOP, EXERCISE, QR buttons.
+	// Step 6: Draw solid bottom touch control bar with START/STOP, EXERCISE, QR buttons.
 	r.drawControlBar(state)
 
-	// Step 6: Draw QR code modal overlay if requested, keeping EXIT and bottom buttons accessible.
+	// Step 7: Draw QR code modal overlay if requested, keeping EXIT and bottom buttons accessible.
 	if state.ShowQR {
 		r.drawQRModal(state)
 	}
 
+	r.frameCount++
 	return r.buf
 }
 
@@ -421,6 +433,22 @@ func (r *HUDRenderer) drawTopBar(state HUDState) {
 	strokeRect(r.buf, r.w, r.h, badgeX, 7, fpsPillW, 22, 1, 0, 172, 193)
 	drawTextBytes(r.buf, r.w, r.h, badgeX+7, 11, 2, fpsBytes, 128, 222, 234)
 
+	// Reserve space on the top row for the live AI indicator badge just left of EXIT.
+	topRowRightLimit := r.exitRect.X - 8
+	var aiPillX, aiPillW int
+	drawAILive := false
+	if state.RealtimeActive {
+		const aiLabel = "AI LIVE"
+		aiTextW, _ := MeasureText(aiLabel, 2)
+		// Layout: 6px left pad + 7px dot + 5px gap + text + 6px right pad.
+		aiPillW = 6 + 7 + 5 + aiTextW + 6
+		aiPillX = r.exitRect.X - 6 - aiPillW
+		if aiPillX > badgeX+fpsPillW+8 {
+			drawAILive = true
+			topRowRightLimit = aiPillX - 6
+		}
+	}
+
 	// Calibration badge ("AUTO 450MM" or "SCANNING").
 	calX := badgeX + fpsPillW + 8
 	var calText string
@@ -437,23 +465,38 @@ func (r *HUDRenderer) drawTopBar(state HUDState) {
 	}
 	calW, _ := MeasureText(calText, 2)
 	calPillW := calW + 14
-	if calX+calPillW < r.exitRect.X-8 {
+	if calX+calPillW < topRowRightLimit {
 		fillRoundedRect(r.buf, r.w, r.h, calX, 7, calPillW, 22, calBgR, calBgG, calBgB)
 		strokeRect(r.buf, r.w, r.h, calX, 7, calPillW, 22, 1, calFgR, calFgG, calFgB)
 		DrawText(r.buf, r.w, r.h, calX+7, 11, 2, calText, calFgR, calFgG, calFgB)
 	}
 
-	// Optional load badge if space permits before EXIT button.
+	// Optional load badge if space permits before AI LIVE / EXIT button.
 	loadX := calX + calPillW + 8
 	if state.LoadKg > 0 {
 		loadBytes := r.formatLoad(state.LoadKg)
 		loadW, _ := measureTextBytes(loadBytes, 2)
 		loadPillW := loadW + 14
-		if loadX+loadPillW < r.exitRect.X-8 {
+		if loadX+loadPillW < topRowRightLimit {
 			fillRoundedRect(r.buf, r.w, r.h, loadX, 7, loadPillW, 22, 28, 38, 54)
 			strokeRect(r.buf, r.w, r.h, loadX, 7, loadPillW, 22, 1, 120, 144, 156)
 			drawTextBytes(r.buf, r.w, r.h, loadX+7, 11, 2, loadBytes, 236, 239, 241)
 		}
+	}
+
+	// Full-duplex AI LIVE pill badge just left of EXIT.
+	if drawAILive {
+		fillRoundedRect(r.buf, r.w, r.h, aiPillX, 7, aiPillW, 22, 8, 44, 38)
+		strokeRect(r.buf, r.w, r.h, aiPillX, 7, aiPillW, 22, 1, 0x00, 0xE6, 0x76)
+		dotCX := aiPillX + 9
+		dotCY := 18
+		if (r.frameCount/15)%2 == 0 {
+			fillCircle(r.buf, r.w, r.h, dotCX, dotCY, 4, 0x00, 0xE5, 0xFF)
+			fillCircle(r.buf, r.w, r.h, dotCX, dotCY, 3, 0x39, 0xFF, 0x14)
+		} else {
+			fillCircle(r.buf, r.w, r.h, dotCX, dotCY, 3, 0x00, 0xE6, 0x76)
+		}
+		DrawText(r.buf, r.w, r.h, aiPillX+18, 11, 2, "AI LIVE", 0x69, 0xF0, 0xAE)
 	}
 
 	// Second row inside top bar: compact dashboard URL.
@@ -472,6 +515,87 @@ func (r *HUDRenderer) drawTopBar(state HUDState) {
 	fillRoundedRect(r.buf, r.w, r.h, ex.X, ex.Y, ex.W, ex.H, 0xE5, 0x39, 0x35)
 	strokeRect(r.buf, r.w, r.h, ex.X, ex.Y, ex.W, ex.H, 2, 0xFF, 0x8A, 0x80)
 	drawCenteredTextShadow(r.buf, r.w, r.h, ex, 2, "X EXIT", 255, 255, 255)
+}
+
+// drawCoachToast renders a zero-allocation coach alert/guidance banner just below the top bar.
+func (r *HUDRenderer) drawCoachToast(toast string, urgent bool) {
+	msg := strings.TrimSpace(toast)
+	if msg == "" {
+		return
+	}
+
+	const (
+		marginX   = 12
+		toastY    = 66
+		toastH    = 30
+		accentW   = 5
+		padLeft   = 10
+		padRight  = 12
+		textScale = 2
+	)
+
+	innerChrome := 1 + accentW + padLeft + padRight + 1
+	maxCardW := r.w - 2*marginX
+	if maxCardW <= innerChrome+fontWidth*textScale {
+		return
+	}
+	maxTextW := maxCardW - innerChrome
+	// MeasureText(n chars, scale) = (n*fontAdvance - 1) * scale <= maxTextW.
+	maxChars := (maxTextW/textScale + 1) / fontAdvance
+	if maxChars <= 0 {
+		return
+	}
+
+	truncated := false
+	displayLen := len(msg)
+	if len(msg) > maxChars {
+		if maxChars > 3 {
+			msg = msg[:maxChars-3]
+			truncated = true
+			displayLen = maxChars
+		} else {
+			msg = msg[:maxChars]
+			displayLen = maxChars
+		}
+	}
+
+	textW := (displayLen*fontAdvance - 1) * textScale
+	textH := fontHeight * textScale
+	cardW := innerChrome + textW
+	if cardW > maxCardW {
+		cardW = maxCardW
+	}
+	cardX := (r.w - cardW) / 2
+
+	var bgR, bgG, bgB uint8
+	var bgAlpha int
+	var accentR, accentG, accentB uint8
+	var borderR, borderG, borderB uint8
+	var textR, textG, textB uint8
+
+	if urgent {
+		bgR, bgG, bgB, bgAlpha = 36, 10, 14, 214
+		accentR, accentG, accentB = 0xFF, 0x17, 0x44
+		borderR, borderG, borderB = 0xFF, 0x91, 0x00
+		textR, textG, textB = 0xFF, 0xF3, 0xE0
+	} else {
+		bgR, bgG, bgB, bgAlpha = 10, 24, 34, 206
+		accentR, accentG, accentB = 0x00, 0xE6, 0x76
+		borderR, borderG, borderB = 0x00, 0xE5, 0xFF
+		textR, textG, textB = 0xE0, 0xFF, 0xFA
+	}
+
+	blendRect(r.buf, r.w, r.h, cardX, toastY, cardW, toastH, bgR, bgG, bgB, bgAlpha)
+	strokeRect(r.buf, r.w, r.h, cardX, toastY, cardW, toastH, 1, borderR, borderG, borderB)
+	fillRect(r.buf, r.w, r.h, cardX+1, toastY+1, accentW, toastH-2, accentR, accentG, accentB)
+
+	textX := cardX + 1 + accentW + padLeft
+	textY := toastY + (toastH-textH)/2
+	DrawTextShadow(r.buf, r.w, r.h, textX, textY, textScale, msg, textR, textG, textB)
+	if truncated {
+		ellipsisX := textX + len(msg)*fontAdvance*textScale
+		DrawTextShadow(r.buf, r.w, r.h, ellipsisX, textY, textScale, "...", textR, textG, textB)
+	}
 }
 
 func (r *HUDRenderer) drawTelemetryStrip(state HUDState) {

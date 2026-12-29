@@ -27,13 +27,15 @@ const (
 	DefaultMaxGRPCMsgBytes = 256 * 1024
 )
 
-// RouterConfig collects all gRPC services, optional Agent Harness handlers, and embedded web assets.
+// RouterConfig collects all gRPC services, optional Agent Harness, Coach, Google Health handlers, and embedded web assets.
 type RouterConfig struct {
 	Training         *TrainingService
 	Report           *ReportService
 	System           *SystemService
 	HarnessHTTP      http.Handler
 	MCP              http.Handler
+	AgentHTTP        http.Handler
+	HealthHTTP       http.Handler
 	WebFS            fs.FS
 	MaxHTTPBodyBytes int64
 }
@@ -125,6 +127,13 @@ func NewHTTPHandler(ctx context.Context, cfg RouterConfig) (http.Handler, error)
 			}
 			serveInProcessTelemetryStream(gwMux, cfg.Training, w, r)
 		})
+	}
+	if cfg.AgentHTTP != nil {
+		rootMux.Handle("/v1/agent/", cfg.AgentHTTP)
+	}
+	if cfg.HealthHTTP != nil {
+		rootMux.Handle("/v1/health/google/", cfg.HealthHTTP)
+		rootMux.Handle("/v1/health/ingest", cfg.HealthHTTP)
 	}
 	rootMux.Handle("/v1/", withMaxBodyBytes(gwMux, maxBody))
 

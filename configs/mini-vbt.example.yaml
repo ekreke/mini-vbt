@@ -1,28 +1,99 @@
 # mini-vbt runtime configuration example
 # Copy to configs/mini-vbt.yaml for local overrides (ignored by git).
-# Never put plaintext API keys in this file; provide credentials via environment variables.
+# Security note: NEVER place plaintext API keys, OAuth secrets, or board credentials in this file.
+# Provide all secrets strictly via environment variables.
 
-hal_mode: "replay" # mock | replay | ax620e
+# Hardware abstraction layer mode: mock | replay | ax620e
+hal_mode: "replay"
+# Barbell tracker mode: auto | detector | markerless
+tracker_mode: "auto"
+
+# Camera capture parameters (use 640x360 @ 120.0 FPS for high-FPS stress mode on Songguo AX620E)
 camera_width: 640
 camera_height: 480
-camera_fps: 120.0
-replay_dir: "testdata/replays/squat_sample"
+camera_fps: 60.0
+# Pixel format: rgb24 | nv12
+camera_format: "rgb24"
 
+# On-board AX620E NPU model paths and asynchronous pose cadence
+pose_model_path: "/root/models/yolo11n_pose.mud"
+detect_model_path: ""
+npu_pose_interval_ms: 33
+enable_async_pose: true
+
+# Optional raw frame recording and offline replay inputs
+record_dir: ""
+record_include_pts: true
+enable_lcd: false
+replay_dir: "testdata/replays/squat_sample"
+replay_annotations_path: ""
+
+# Network listeners, SQLite persistence, and Songguo hardware exclusivity lock
 grpc_addr: ":50051"
 http_addr: ":8080"
 sqlite_path: "mini-vbt.db"
 busy_lock_path: "/maixapp/modelbest/run/busy"
 enable_imu_tilt_correction: true
 
+# Multimodal LLM & Realtime Omni Coach configuration
 llm:
-  # provider: mock | map | openai_compat
+  # Backend provider: mock | map | openai_compat
+  # Defaults to "mock" for zero-key offline quick start; switch to "map" with MODELBEST_API_KEY set.
   provider: "mock"
   base_url: "https://api.modelbest.cn/v1"
-  # Environment variable holding your personal API key (e.g. export MODELBEST_API_KEY=...)
+  realtime_url: "wss://api.modelbest.cn/v1/realtime"
+  # Environment variable holding your personal MAP or OpenAI-compatible API key
   api_key_env: "MODELBEST_API_KEY"
-  # Replace model IDs with the exact names returned by GET /v1/models for your account.
-  chat_model: "MiniCPM5"
-  vision_model: "MiniCPM-V"
+  # Verified ModelBest MAP model IDs
+  chat_model: "MiniCPM5-15B-A2.5B"
+  vision_model: "MiniCPM-V-4.7-35B-A3B"
   speech_model: "VoxCPM2"
+  realtime_model: "MiniCPM-o-5.5"
+  # Full-duplex realtime modality: omni | audio
+  realtime_mode: "omni"
   voice: "default"
   timeout_sec: 15
+
+# Voice cue output routing (defaults to Web playback to avoid contending with O5 audio focus)
+audio:
+  # Playback target: off | web | board_alsa | both
+  mode: "web"
+  alsa_device: "default"
+  use_cloud_tts: true
+  speak_rep_velocity: true
+  speak_vl_warning: true
+  speak_set_review: true
+
+# Built-in REST CoachAgent, keyframe capture, and full-duplex realtime session guardrails
+agent:
+  enabled: true
+  auto_review_on_set_stop: true
+  max_tool_steps: 4
+  max_keyframes_per_set: 3
+  keyframe_jpeg_quality: 72
+  realtime_max_session_sec: 600
+  realtime_video_fps: 1
+  # Optional custom coaching system persona override (leave empty for built-in VBT coach persona)
+  coach_persona: ""
+
+# Offline-first bidirectional Google Health REST API v4 sync & local Health Connect companion ingestion
+google_health:
+  enabled: true
+  # Backend provider: off | auto | mock | google_v4
+  provider: "auto"
+  base_url: "https://health.googleapis.com/v4"
+  # Environment variables holding your Google OAuth 2.0 Web client credentials
+  client_id_env: "GOOGLE_HEALTH_CLIENT_ID"
+  client_secret_env: "GOOGLE_HEALTH_CLIENT_SECRET"
+  redirect_url: "http://127.0.0.1:8080/v1/health/google/callback"
+  # Optional dedicated HTTP/SOCKS5 proxy URL applied ONLY to Google Health requests
+  # (alternatively export GOOGLE_HEALTH_PROXY="http://127.0.0.1:7890")
+  proxy_url: ""
+  state_file: "data/google_health_state.json"
+  auto_sync_workout: true
+  dial_timeout_ms: 2500
+  timeout_sec: 5
+  retry_base_sec: 30
+  retry_max_sec: 1800
+  poll_interval_sec: 120
+  max_outbox_items: 64

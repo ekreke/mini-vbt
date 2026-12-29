@@ -15,9 +15,12 @@ import (
 	"google.golang.org/grpc"
 	"gopkg.in/yaml.v3"
 
+	"github.com/ekreke/mini-vbt/internal/audio"
 	"github.com/ekreke/mini-vbt/internal/clock"
+	"github.com/ekreke/mini-vbt/internal/coach"
 	"github.com/ekreke/mini-vbt/internal/hal"
 	"github.com/ekreke/mini-vbt/internal/harness"
+	"github.com/ekreke/mini-vbt/internal/health"
 	"github.com/ekreke/mini-vbt/internal/kinematics"
 	"github.com/ekreke/mini-vbt/internal/llm"
 	"github.com/ekreke/mini-vbt/internal/model"
@@ -45,9 +48,15 @@ type App struct {
 	bundle   hal.Bundle
 	lockHeld atomic.Bool
 
-	mgr     *session.Manager
-	hub     *server.TelemetryHub
-	harness *harness.Registry
+	mgr            *session.Manager
+	hub            *server.TelemetryHub
+	harness        *harness.Registry
+	healthSvc      *health.Service
+	audioDisp      *audio.Dispatcher
+	keyframes      *coach.KeyframeStore
+	coachBus       *coach.EventBus
+	coachAgent     *coach.CoachAgent
+	realtimeBridge *coach.RealtimeBridge
 
 	grpcServer *grpc.Server
 	httpServer *http.Server
@@ -56,6 +65,20 @@ type App struct {
 	scaleCal   vision.ScaleCalibration
 	tiltCal    model.CameraTiltCalibration
 	currentFPS float64
+
+	liveFrameMu      sync.Mutex
+	liveFrameW       int
+	liveFrameH       int
+	liveFrameTS      int64
+	liveFrameRGB     []byte
+	lastLiveCopyTime time.Time
+	lastOmniKFTime   time.Time
+
+	obsMu              sync.Mutex
+	obsSessionID       string
+	obsSetIndex        int
+	obsCompletedReps   int
+	obsStopRecommended bool
 
 	trackerMu       sync.Mutex
 	tracker         *vision.VBTTracker
@@ -152,17 +175,53 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		_ = store.Close()
 	}
 
-	advisor := session.NewRecoveryAdvisor(session.DefaultRecoveryConfig(), store, nil, llmProv)
+	healthCfg := cfg.GoogleHealth
+	if strings.TrimSpace(cfg.SQLitePath) == ":memory:" && healthCfg.StateFile == model.DefaultGoogleHealthConfig().StateFile {
+		// Keep in-memory test instances isolated from the workspace filesystem.
+		healthCfg.StateFile = ""
+	}
+	var healthSvc *health.Service
+	if healthCfg.Enabled {
+		var hErr error
+		healthSvc, hErr = health.NewService(healthCfg)
+		if hErr != nil {
+			cleanupAll()
+			return nil, fmt.Errorf("assemble: init google health service: %w", hErr)
+		}
+	}
+
+	var hrProvider session.HRProvider
+	if healthSvc != nil {
+		hrProvider = healthSvc
+	}
+	advisor := session.NewRecoveryAdvisor(session.DefaultRecoveryConfig(), store, hrProvider, llmProv)
 	reporter := session.NewReporter(session.DefaultReporterConfig(), store, llmProv)
+
+	var app *App
 	mgr, err := session.NewManager(
 		store,
 		session.WithClock(clk),
 		session.WithRecoveryAdvisor(advisor),
 		session.WithReporter(reporter),
+		session.WithOnSetStopped(func(sessionID string, summary model.SetSummary) {
+			if app != nil {
+				app.HandleSetStopped(sessionID, summary)
+			}
+		}),
+		session.WithOnSessionEnded(func(report *model.SessionReport) {
+			if app != nil {
+				app.HandleSessionEnded(report)
+			}
+		}),
 	)
 	if err != nil {
 		cleanupAll()
 		return nil, fmt.Errorf("assemble: init session manager: %w", err)
+	}
+	if healthSvc != nil {
+		healthSvc.OnHRSample = func(cbCtx context.Context, sample model.HRSample) {
+			_ = mgr.RecordHRSample(cbCtx, sample.BPM, sample.Source)
+		}
 	}
 
 	hub := server.NewTelemetryHub(server.DefaultHubBufferSize)
@@ -172,36 +231,211 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		return nil, fmt.Errorf("assemble: init harness registry: %w", err)
 	}
 
+	audioDisp := audio.NewDispatcher(cfg.Audio, llmProv, nil)
+	kfQuality := cfg.Agent.KeyframeJPEGQuality
+	if kfQuality <= 0 {
+		kfQuality = 72
+	}
+	keyframes := coach.NewKeyframeStore(coach.DefaultMaxKeyframes, kfQuality)
+	coachBus := coach.NewEventBus()
+
+	var coachAgent *coach.CoachAgent
+	var realtimeBridge *coach.RealtimeBridge
+	if cfg.Agent.Enabled {
+		coachAgent = coach.NewAgent(coach.AgentDeps{
+			Config:         cfg.Agent,
+			AudioConfig:    cfg.Audio,
+			LLM:            llmProv,
+			Registry:       reg,
+			SessionManager: mgr,
+			Keyframes:      keyframes,
+			Bus:            coachBus,
+			Audio:          audioDisp,
+			Health:         healthSvc,
+		})
+		realtimeBridge = coach.NewRealtimeBridge(coach.RealtimeBridgeConfig{
+			LLMConfig:   cfg.LLM,
+			AgentConfig: cfg.Agent,
+			APIKey:      apiKey,
+			LLM:         llmProv,
+			Agent:       coachAgent,
+			Registry:    reg,
+			Bus:         coachBus,
+			Keyframes:   keyframes,
+			AudioDisp:   audioDisp,
+			OnActiveChange: func(active bool) {
+				if app != nil {
+					if ctrl := app.LCDController(); ctrl != nil {
+						ctrl.SetRealtimeActive(active)
+					}
+				}
+			},
+		})
+	}
+
 	trackerMode := cfg.EffectiveTrackerMode()
 	var initialScale vision.ScaleCalibration
 	if trackerMode == model.TrackerModeDetector {
 		initialScale, _ = vision.NewManualScaleCalibration(defaultManualPixelsPerMeter, clk.NowNS())
 	}
 
-	app := &App{
-		cfg:        cfg,
-		version:    version,
-		clk:        clk,
-		store:      store,
-		llmProv:    llmProv,
-		bundle:     bundle,
-		mgr:        mgr,
-		hub:        hub,
-		harness:    reg,
-		scaleCal:   initialScale,
-		tracker:    vision.NewVBTTracker(initialScale, model.CameraTiltCalibration{}, vision.DefaultTrackerConfig()),
-		poseParser: vision.NewPoseParser(vision.DefaultPoseParserConfig()),
-		romEngine:  kinematics.NewROMEngine(kinematics.DefaultROMEngineConfig()),
-		errCh:      make(chan error, 2),
-		exitCh:     make(chan struct{}, 1),
+	app = &App{
+		cfg:            cfg,
+		version:        version,
+		clk:            clk,
+		store:          store,
+		llmProv:        llmProv,
+		bundle:         bundle,
+		mgr:            mgr,
+		hub:            hub,
+		harness:        reg,
+		healthSvc:      healthSvc,
+		audioDisp:      audioDisp,
+		keyframes:      keyframes,
+		coachBus:       coachBus,
+		coachAgent:     coachAgent,
+		realtimeBridge: realtimeBridge,
+		scaleCal:       initialScale,
+		tracker:        vision.NewVBTTracker(initialScale, model.CameraTiltCalibration{}, vision.DefaultTrackerConfig()),
+		poseParser:     vision.NewPoseParser(vision.DefaultPoseParserConfig()),
+		romEngine:      kinematics.NewROMEngine(kinematics.DefaultROMEngineConfig()),
+		errCh:          make(chan error, 2),
+		exitCh:         make(chan struct{}, 1),
 	}
 	app.lockHeld.Store(lockHeld)
 
+	coachBus.SetToastSink(func(ev coach.CoachEvent) {
+		if ctrl := app.LCDController(); ctrl != nil && strings.TrimSpace(ev.Toast) != "" {
+			ctrl.SetCoachToast(ev.Toast, ev.Urgent, 6*time.Second)
+		}
+	})
+
+	reg.SetAgentDeps(harness.AgentDeps{
+		CaptureSnapshot: func(cbCtx context.Context) (any, error) {
+			live := mgr.LiveStatus()
+			rec, capErr := app.CaptureLiveKeyframe(coach.KeyframeTagLive, live.SessionID, live.SetIndex, live.CompletedReps)
+			if capErr != nil {
+				return map[string]any{
+					"available": false,
+					"message":   capErr.Error(),
+				}, nil
+			}
+			return map[string]any{
+				"available":      true,
+				"keyframe_id":    rec.ID,
+				"width":          rec.Width,
+				"height":         rec.Height,
+				"captured_at_ns": rec.CapturedAtNS,
+				"image_url":      "/v1/agent/keyframes/" + rec.ID,
+			}, nil
+		},
+		PrescribeNextSet: func(cbCtx context.Context, apply bool) (any, error) {
+			if coachAgent == nil {
+				return nil, errors.New("coach agent is disabled")
+			}
+			return coachAgent.PrescribeCurrent(cbCtx, apply)
+		},
+		AnalyzeSetForm: func(cbCtx context.Context, sessionID string, setIndex int) (any, error) {
+			if coachAgent == nil {
+				return nil, errors.New("coach agent is disabled")
+			}
+			in := coach.SetReviewInput{
+				SessionID: sessionID,
+				Config:    mgr.Config(),
+				Speak:     true,
+			}
+			if rep, repErr := mgr.ExportSessionReport(cbCtx, sessionID, false); repErr == nil && rep != nil && len(rep.Sets) > 0 {
+				in.SessionID = rep.SessionID
+				in.History = rep.Sets
+				selected := rep.Sets[len(rep.Sets)-1]
+				if setIndex > 0 {
+					for _, s := range rep.Sets {
+						if s.SetIndex == setIndex {
+							selected = s
+							break
+						}
+					}
+				}
+				in.Summary = selected
+			}
+			return coachAgent.ReviewSet(cbCtx, in)
+		},
+		SpeakCue: func(cbCtx context.Context, text string, priority string) (any, error) {
+			prio := audio.PriorityNormal
+			if strings.EqualFold(strings.TrimSpace(priority), "urgent") {
+				prio = audio.PriorityUrgent
+			}
+			res := audioDisp.Speak(cbCtx, audio.CueRequest{
+				Text:     text,
+				StyleTag: "干脆、有力量感",
+				Priority: prio,
+			})
+			coachBus.Publish(coach.CoachEvent{
+				Kind:    coach.EventCoachReply,
+				Text:    text,
+				Toast:   TruncateASCIIToast(text),
+				Urgent:  prio == audio.PriorityUrgent,
+				AudioID: res.AudioID,
+			})
+			return res, nil
+		},
+		GetHealthReadiness: func(cbCtx context.Context, refresh bool) (any, error) {
+			if healthSvc == nil {
+				return map[string]any{
+					"enabled": false,
+					"message": "Google Health integration is disabled",
+				}, nil
+			}
+			if refresh {
+				return healthSvc.SyncReadiness(cbCtx, true), nil
+			}
+			return healthSvc.Status(), nil
+		},
+		SyncSessionToGoogleHealth: func(cbCtx context.Context, sessionID string, retryAll bool) (any, error) {
+			if healthSvc == nil {
+				return map[string]any{
+					"enabled": false,
+					"message": "Google Health integration is disabled",
+				}, nil
+			}
+			if retryAll {
+				return healthSvc.RetryOutbox(cbCtx, true), nil
+			}
+			rep, repErr := mgr.ExportSessionReport(cbCtx, sessionID, false)
+			if repErr != nil {
+				// Fall back to retrying pending outbox when no active session report exists.
+				return healthSvc.RetryOutbox(cbCtx, true), nil
+			}
+			return healthSvc.EnqueueAndTrySyncWorkout(cbCtx, rep), nil
+		},
+	})
+
+	cleanupApp := func() {
+		if app.realtimeBridge != nil {
+			_ = app.realtimeBridge.Close()
+		}
+		if app.coachBus != nil {
+			app.coachBus.Close()
+		}
+		if app.audioDisp != nil {
+			_ = app.audioDisp.Close()
+		}
+		if app.markerlessCoord != nil {
+			app.markerlessCoord.Close()
+		}
+		if app.personProvider != nil {
+			app.personProvider.Close()
+		}
+		cleanupAll()
+	}
+
 	if trackerMode == model.TrackerModeMarkerless {
 		// Only enable multi-person pose gating when a real pose provider is present; unannotated
-		// offline replays attach a no-op MockNPU that must not starve single-person markerless tracking.
+		// offline replays backed by a no-op MockNPU must not starve single-person tracking, while
+		// on-board replays backed by real AX620E NPU enable full multi-person and ROM tracking.
+		_, isMockNPU := bundle.NPU.(*hal.MockNPU)
 		hasPoseProvider := bundle.NPU != nil &&
-			!(cfg.HALMode == model.HALModeReplay && strings.TrimSpace(cfg.ReplayAnnotationsPath) == "")
+			!(cfg.HALMode == model.HALModeReplay && strings.TrimSpace(cfg.ReplayAnnotationsPath) == "" && isMockNPU)
 
 		coordCfg := markerless.DefaultConfig()
 		coordCfg.EnableMultiPerson = hasPoseProvider
@@ -230,23 +464,10 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		}
 		coord, coordErr := markerless.NewCoordinator(coordCfg, frameW, frameH, provider)
 		if coordErr != nil {
-			if app.personProvider != nil {
-				app.personProvider.Close()
-			}
-			cleanupAll()
+			cleanupApp()
 			return nil, fmt.Errorf("assemble: init markerless coordinator: %w", coordErr)
 		}
 		app.markerlessCoord = coord
-	}
-
-	cleanupApp := func() {
-		if app.markerlessCoord != nil {
-			app.markerlessCoord.Close()
-		}
-		if app.personProvider != nil {
-			app.personProvider.Close()
-		}
-		cleanupAll()
 	}
 
 	// Run initial resting gravity tilt estimation when enabled and IMU is open.
@@ -269,6 +490,17 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		return nil, fmt.Errorf("assemble: load embedded web assets: %w", err)
 	}
 
+	var agentHTTP http.Handler
+	if cfg.Agent.Enabled && coachAgent != nil {
+		agentHTTP = coach.NewHTTPHandler(coachAgent, realtimeBridge, coachBus, keyframes, audioDisp)
+	}
+	var healthHTTP http.Handler
+	if healthSvc != nil {
+		healthHTTP = health.NewHTTPHandler(healthSvc, func(cbCtx context.Context, sessionID string) (*model.SessionReport, error) {
+			return mgr.ExportSessionReport(cbCtx, sessionID, false)
+		})
+	}
+
 	routerCfg := server.RouterConfig{
 		Training: server.NewTrainingService(mgr, hub),
 		Report:   server.NewReportService(mgr),
@@ -280,6 +512,8 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		),
 		HarnessHTTP: harness.NewHTTPHandler(reg),
 		MCP:         harness.NewMCPHandler(reg, version),
+		AgentHTTP:   agentHTTP,
+		HealthHTTP:  healthHTTP,
 		WebFS:       webFS,
 	}
 
@@ -297,7 +531,7 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		MaxHeaderBytes:    64 << 10,
 	}
 
-	if cfg.EnableLCD && cfg.HALMode == model.HALModeAX620E {
+	if cfg.EnableLCD && (cfg.HALMode == model.HALModeAX620E || cfg.HALMode == model.HALModeReplay) {
 		disp, dispErr := hal.NewAX620EDisplay(hal.DisplayConfig{
 			Width:  640,
 			Height: 480,
@@ -326,8 +560,9 @@ func BuildHALBundle(ctx context.Context, cfg model.AppConfig, clk clock.Clock) (
 	var bundle hal.Bundle
 	lockHeld := false
 
-	// Enforce board busy lock in ax620e mode, or in mock/replay when a custom non-board path is explicitly requested.
+	// Enforce board busy lock in ax620e mode, replay mode with LCD enabled, or when a custom non-board path is explicitly requested.
 	shouldLock := cfg.HALMode == model.HALModeAX620E ||
+		(cfg.HALMode == model.HALModeReplay && cfg.EnableLCD) ||
 		(strings.TrimSpace(cfg.BusyLockPath) != "" && cfg.BusyLockPath != model.DefaultBusyLockPath)
 	if shouldLock {
 		bundle.Lock = hal.NewBusyLock(cfg.BusyLockPath)
@@ -383,7 +618,7 @@ func BuildHALBundle(ctx context.Context, cfg model.AppConfig, clk clock.Clock) (
 			releaseOnError()
 			return hal.Bundle{}, false, fmt.Errorf("assemble: open replay camera %q: %w", cfg.ReplayDir, err)
 		}
-		var npu *hal.MockNPU
+		var npu hal.NPU
 		annPath := hal.ResolveReplayAnnotationsPath(cfg.ReplayDir, cfg.ReplayAnnotationsPath)
 		if annPath != "" {
 			loadedNPU, annErr := hal.NewReplayAnnotationNPU(annPath, cam.Meta().FrameCount)
@@ -391,17 +626,65 @@ func BuildHALBundle(ctx context.Context, cfg model.AppConfig, clk clock.Clock) (
 				releaseOnError()
 				return hal.Bundle{}, false, fmt.Errorf("assemble: load replay annotations: %w", annErr)
 			}
+			if err := loadedNPU.LoadModel(ctx, "replay://annotations-npu"); err != nil {
+				releaseOnError()
+				return hal.Bundle{}, false, fmt.Errorf("assemble: load replay npu model: %w", err)
+			}
 			npu = loadedNPU
 		} else {
 			if strings.TrimSpace(cfg.ReplayAnnotationsPath) != "" {
 				releaseOnError()
 				return hal.Bundle{}, false, fmt.Errorf("assemble: replay annotations file not found: %q", cfg.ReplayAnnotationsPath)
 			}
-			npu = hal.NewMockNPU()
-		}
-		if err := npu.LoadModel(ctx, "replay://annotations-npu"); err != nil {
-			releaseOnError()
-			return hal.Bundle{}, false, fmt.Errorf("assemble: load replay npu model: %w", err)
+			// On Songguo AX620E builds, attach the real board NPU when the pose model is present
+			// so on-board replays exercise full multi-person YOLO11n-Pose and ROM extraction.
+			posePath := strings.TrimSpace(cfg.PoseModelPath)
+			if posePath == "" {
+				posePath = model.DefaultPoseModelPath
+			}
+			if info, statErr := os.Stat(posePath); statErr == nil && !info.IsDir() {
+				canUseBoardNPU := true
+				acquiredForReplayNPU := false
+				if !lockHeld && strings.TrimSpace(cfg.BusyLockPath) != "" {
+					lock := hal.NewBusyLock(cfg.BusyLockPath)
+					if lockErr := lock.Acquire(); lockErr == nil {
+						bundle.Lock = lock
+						lockHeld = true
+						acquiredForReplayNPU = true
+					} else {
+						// Do not bypass hardware mutual exclusion when another board app holds the busy lock.
+						canUseBoardNPU = false
+					}
+				}
+				if canUseBoardNPU {
+					axNPU, axErr := hal.NewAX620ENPUOnly(ctx, hal.AX620EConfig{
+						Width:             cfg.CameraWidth,
+						Height:            cfg.CameraHeight,
+						PoseModelPath:     posePath,
+						UseVNPU:           true,
+						ConfThreshold:     0.25,
+						IOUThreshold:      0.45,
+						KeypointThreshold: 0.35,
+						AsyncPose:         cfg.EnableAsyncPose,
+						NPUPoseIntervalMS: cfg.NPUPoseIntervalMS,
+					})
+					if axErr == nil {
+						npu = axNPU
+					} else if acquiredForReplayNPU && bundle.Lock != nil {
+						_ = bundle.Lock.Release()
+						bundle.Lock = nil
+						lockHeld = false
+					}
+				}
+			}
+			if npu == nil {
+				mockNPU := hal.NewMockNPU()
+				if err := mockNPU.LoadModel(ctx, "replay://annotations-npu"); err != nil {
+					releaseOnError()
+					return hal.Bundle{}, false, fmt.Errorf("assemble: load replay npu model: %w", err)
+				}
+				npu = mockNPU
+			}
 		}
 		imu := hal.NewMockIMU(clk)
 		if err := imu.Open(ctx); err != nil {
@@ -535,6 +818,10 @@ func (a *App) Start(ctx context.Context) error {
 		}
 	}
 
+	if a.healthSvc != nil {
+		a.healthSvc.StartBackgroundSync(pipelineCtx)
+	}
+
 	a.wg.Add(3)
 	go func() {
 		defer a.wg.Done()
@@ -603,6 +890,12 @@ func (a *App) Stop(ctx context.Context) error {
 	if pipelineCancel != nil {
 		pipelineCancel()
 	}
+	if a.realtimeBridge != nil {
+		_ = a.realtimeBridge.Close()
+	}
+	if a.coachBus != nil {
+		a.coachBus.Close()
+	}
 	if a.hub != nil {
 		a.hub.Close()
 	}
@@ -643,6 +936,9 @@ func (a *App) Stop(ctx context.Context) error {
 	}
 	if a.personProvider != nil {
 		a.personProvider.Close()
+	}
+	if a.audioDisp != nil {
+		_ = a.audioDisp.Close()
 	}
 
 	a.runMu.Lock()
@@ -894,8 +1190,13 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 				}
 				lcdCtrl.UpdateFrame(frame.Width, frame.Height, frame.Data, overlayBox, activeScale.Valid, activeScale.PixelsPerMeter, fps)
 			}
+			if frame.Format == model.PixelFormatRGB24 {
+				a.RecordLiveFrameRGB(frame.Width, frame.Height, frame.TimestampNS, frame.Data)
+			}
 
-			a.hub.Publish(a.mgr.LiveStatus())
+			live := a.mgr.LiveStatus()
+			a.hub.Publish(live)
+			a.ObserveTelemetryForCoach(live)
 			continue
 		}
 
@@ -954,8 +1255,13 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 			}
 			lcdCtrl.UpdateFrame(frame.Width, frame.Height, frame.Data, overlayBox, scale.Valid, scale.PixelsPerMeter, fps)
 		}
+		if frame.Format == model.PixelFormatRGB24 {
+			a.RecordLiveFrameRGB(frame.Width, frame.Height, frame.TimestampNS, frame.Data)
+		}
 
-		a.hub.Publish(a.mgr.LiveStatus())
+		live := a.mgr.LiveStatus()
+		a.hub.Publish(live)
+		a.ObserveTelemetryForCoach(live)
 	}
 }
 
@@ -1206,8 +1512,13 @@ func (a *App) RunDecoupledHighFPSLoop(ctx context.Context, trackerMode model.Tra
 				}
 				lcdCtrl.UpdateOverlay(overlayBox, activeScale.Valid, activeScale.PixelsPerMeter)
 			}
+			if workFrame.Format == model.PixelFormatRGB24 {
+				a.RecordLiveFrameRGB(workFrame.Width, workFrame.Height, workFrame.TimestampNS, workFrame.Data)
+			}
 
-			a.hub.Publish(a.mgr.LiveStatus())
+			live := a.mgr.LiveStatus()
+			a.hub.Publish(live)
+			a.ObserveTelemetryForCoach(live)
 			continue
 		}
 
@@ -1265,8 +1576,13 @@ func (a *App) RunDecoupledHighFPSLoop(ctx context.Context, trackerMode model.Tra
 			}
 			lcdCtrl.UpdateOverlay(overlayBox, scale.Valid, scale.PixelsPerMeter)
 		}
+		if workFrame.Format == model.PixelFormatRGB24 {
+			a.RecordLiveFrameRGB(workFrame.Width, workFrame.Height, workFrame.TimestampNS, workFrame.Data)
+		}
 
-		a.hub.Publish(a.mgr.LiveStatus())
+		live := a.mgr.LiveStatus()
+		a.hub.Publish(live)
+		a.ObserveTelemetryForCoach(live)
 	}
 }
 
@@ -1548,4 +1864,296 @@ func (a *App) RecorderStats() hal.RecorderStats {
 		return hal.RecorderStats{}
 	}
 	return rec.Stats()
+}
+
+// HealthService returns the offline-first Google Health bidirectional service, or nil when disabled.
+func (a *App) HealthService() *health.Service {
+	return a.healthSvc
+}
+
+// CoachAgent returns the built-in multimodal VBT Coach Agent, or nil when disabled.
+func (a *App) CoachAgent() *coach.CoachAgent {
+	return a.coachAgent
+}
+
+// CoachBus returns the proactive coaching EventBus.
+func (a *App) CoachBus() *coach.EventBus {
+	return a.coachBus
+}
+
+// RealtimeBridge returns the full-duplex MiniCPM-o-5.5 WebSocket bridge, or nil when disabled.
+func (a *App) RealtimeBridge() *coach.RealtimeBridge {
+	return a.realtimeBridge
+}
+
+// KeyframeStore returns the bounded JPEG keyframe ring buffer.
+func (a *App) KeyframeStore() *coach.KeyframeStore {
+	return a.keyframes
+}
+
+// AudioDispatcher returns the dual-channel coaching audio cue dispatcher.
+func (a *App) AudioDispatcher() *audio.Dispatcher {
+	return a.audioDisp
+}
+
+// RecordLiveFrameRGB retains the latest RGB24 frame in a reusable buffer (throttled to ~5 Hz
+// to minimize memory bandwidth on embedded targets) and periodically samples a JPEG frame into
+// KeyframeStore when an omni realtime session is active.
+func (a *App) RecordLiveFrameRGB(w, h int, tsNS int64, rgb []byte) {
+	if w <= 0 || h <= 0 || len(rgb) < w*h*3 {
+		return
+	}
+	needLen := w * h * 3
+	now := time.Now()
+
+	var omniCopy []byte
+	a.liveFrameMu.Lock()
+	if !a.lastLiveCopyTime.IsZero() && now.Sub(a.lastLiveCopyTime) < 200*time.Millisecond {
+		a.liveFrameMu.Unlock()
+		return
+	}
+	a.lastLiveCopyTime = now
+	if cap(a.liveFrameRGB) < needLen {
+		a.liveFrameRGB = make([]byte, needLen)
+	} else {
+		a.liveFrameRGB = a.liveFrameRGB[:needLen]
+	}
+	copy(a.liveFrameRGB, rgb[:needLen])
+	a.liveFrameW = w
+	a.liveFrameH = h
+	a.liveFrameTS = tsNS
+
+	if a.realtimeBridge != nil && a.keyframes != nil {
+		st := a.realtimeBridge.Status()
+		if st.Active && st.Mode == "omni" {
+			fps := a.cfg.Agent.RealtimeVideoFPS
+			if fps <= 0 {
+				fps = 1
+			}
+			minInterval := time.Second / time.Duration(fps)
+			if a.lastOmniKFTime.IsZero() || now.Sub(a.lastOmniKFTime) >= minInterval {
+				a.lastOmniKFTime = now
+				omniCopy = make([]byte, needLen)
+				copy(omniCopy, a.liveFrameRGB)
+			}
+		}
+	}
+	a.liveFrameMu.Unlock()
+
+	if len(omniCopy) > 0 {
+		go func(buf []byte, fw, fh int, fts int64) {
+			_, _ = a.keyframes.StoreRGB24(coach.KeyframeRecord{
+				Tag:          coach.KeyframeTagLive,
+				CapturedAtNS: fts,
+			}, fw, fh, buf)
+		}(omniCopy, w, h, tsNS)
+	}
+}
+
+// CaptureLiveKeyframe encodes the latest captured RGB24 frame into KeyframeStore as a JPEG snapshot.
+func (a *App) CaptureLiveKeyframe(tag, sessionID string, setIndex, repIndex int) (coach.KeyframeRecord, error) {
+	if a.keyframes == nil {
+		return coach.KeyframeRecord{}, errors.New("assemble: keyframe store is not initialized")
+	}
+	a.liveFrameMu.Lock()
+	w := a.liveFrameW
+	h := a.liveFrameH
+	ts := a.liveFrameTS
+	if w <= 0 || h <= 0 || len(a.liveFrameRGB) < w*h*3 {
+		a.liveFrameMu.Unlock()
+		return coach.KeyframeRecord{}, errors.New("assemble: no live RGB24 frame captured yet")
+	}
+	buf := make([]byte, w*h*3)
+	copy(buf, a.liveFrameRGB[:w*h*3])
+	a.liveFrameMu.Unlock()
+
+	return a.keyframes.StoreRGB24(coach.KeyframeRecord{
+		SessionID:    sessionID,
+		SetIndex:     setIndex,
+		RepIndex:     repIndex,
+		Tag:          tag,
+		CapturedAtNS: ts,
+	}, w, h, buf)
+}
+
+// ObserveTelemetryForCoach edge-detects completed reps and VL% stop alerts to trigger proactive coaching cues.
+func (a *App) ObserveTelemetryForCoach(live model.LiveTelemetry) {
+	if a.coachBus == nil {
+		return
+	}
+
+	var repTriggered, vlTriggered bool
+	a.obsMu.Lock()
+	if !live.SetActive || live.SessionID != a.obsSessionID || live.SetIndex != a.obsSetIndex {
+		a.obsSessionID = live.SessionID
+		a.obsSetIndex = live.SetIndex
+		a.obsCompletedReps = live.CompletedReps
+		a.obsStopRecommended = live.StopRecommended
+		a.obsMu.Unlock()
+		return
+	}
+	if live.CompletedReps > a.obsCompletedReps {
+		a.obsCompletedReps = live.CompletedReps
+		repTriggered = true
+	}
+	if live.StopRecommended && !a.obsStopRecommended {
+		a.obsStopRecommended = true
+		vlTriggered = true
+	}
+	a.obsMu.Unlock()
+
+	if repTriggered {
+		go a.HandleRepCompleted(live)
+	}
+	if vlTriggered {
+		go a.HandleVLStopTriggered(live)
+	}
+}
+
+// HandleRepCompleted captures a rep keyframe, synthesizes a fast-path velocity cue, and publishes EventRepCompleted.
+func (a *App) HandleRepCompleted(live model.LiveTelemetry) {
+	if a.coachBus == nil {
+		return
+	}
+	var kfIDs []string
+	if rec, err := a.CaptureLiveKeyframe(coach.KeyframeTagRepPeak, live.SessionID, live.SetIndex, live.CompletedReps); err == nil {
+		kfIDs = append(kfIDs, rec.ID)
+	}
+
+	text := fmt.Sprintf("第%d次完成，均速 %.2f 米每秒", live.CompletedReps, live.LatestMeanVelocityMPS)
+	if live.VelocityLossPct >= 5.0 {
+		text += fmt.Sprintf("，掉速 %.0f%%", live.VelocityLossPct)
+	}
+	toast := fmt.Sprintf("REP #%d  %.2fm/s  VL %.0f%%", live.CompletedReps, live.LatestMeanVelocityMPS, live.VelocityLossPct)
+
+	audioID := ""
+	if a.audioDisp != nil && a.cfg.Audio.SpeakRepVelocity {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		res := a.audioDisp.Speak(ctx, audio.CueRequest{
+			Text:     text,
+			StyleTag: "干脆、有力量感",
+			Priority: audio.PriorityNormal,
+		})
+		cancel()
+		audioID = res.AudioID
+	}
+
+	a.coachBus.Publish(coach.CoachEvent{
+		Kind:        coach.EventRepCompleted,
+		SessionID:   live.SessionID,
+		SetIndex:    live.SetIndex,
+		RepIndex:    live.CompletedReps,
+		Text:        text,
+		Toast:       toast,
+		AudioID:     audioID,
+		KeyframeIDs: kfIDs,
+		Meta: map[string]any{
+			"mean_velocity_mps": live.LatestMeanVelocityMPS,
+			"velocity_loss_pct": live.VelocityLossPct,
+		},
+	})
+}
+
+// HandleVLStopTriggered dispatches an urgent velocity-loss stop alert across voice cues, EventBus, and LCD HUD.
+func (a *App) HandleVLStopTriggered(live model.LiveTelemetry) {
+	if a.coachBus == nil {
+		return
+	}
+	text := fmt.Sprintf("注意！掉速已达 %.0f%%，超过设定阈值，建议立即放回杠铃休息！", live.VelocityLossPct)
+	toast := fmt.Sprintf("VL %.0f%% STOP! RACK BAR", live.VelocityLossPct)
+
+	audioID := ""
+	if a.audioDisp != nil && a.cfg.Audio.SpeakVLWarning {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		res := a.audioDisp.Speak(ctx, audio.CueRequest{
+			Text:     text,
+			StyleTag: "果断、紧迫提醒",
+			Priority: audio.PriorityUrgent,
+			CacheKey: fmt.Sprintf("vl-stop-%.0f", live.VelocityLossPct),
+		})
+		cancel()
+		audioID = res.AudioID
+	}
+
+	a.coachBus.Publish(coach.CoachEvent{
+		Kind:      coach.EventVLStopRecommended,
+		SessionID: live.SessionID,
+		SetIndex:  live.SetIndex,
+		RepIndex:  live.CompletedReps,
+		Text:      text,
+		Toast:     toast,
+		Urgent:    true,
+		AudioID:   audioID,
+		Meta: map[string]any{
+			"velocity_loss_pct": live.VelocityLossPct,
+			"mean_velocity_mps": live.LatestMeanVelocityMPS,
+		},
+	})
+}
+
+// HandleSetStopped runs an asynchronous multimodal keyframe review and autoregulation prescription after StopSet.
+func (a *App) HandleSetStopped(sessionID string, summary model.SetSummary) {
+	if a.coachAgent == nil || !a.cfg.Agent.AutoReviewOnSetStop {
+		return
+	}
+	go func() {
+		_, _ = a.CaptureLiveKeyframe(coach.KeyframeTagSetEnd, sessionID, summary.SetIndex, summary.EffectiveReps)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, _ = a.coachAgent.ReviewSet(ctx, coach.SetReviewInput{
+			SessionID: sessionID,
+			Config:    a.mgr.Config(),
+			Summary:   summary,
+			Speak:     a.cfg.Audio.SpeakSetReview,
+		})
+	}()
+}
+
+// HandleSessionEnded persists the finished workout to the offline-first Google Health outbox and attempts sync.
+func (a *App) HandleSessionEnded(report *model.SessionReport) {
+	if report == nil || a.healthSvc == nil || !a.cfg.GoogleHealth.AutoSyncWorkout {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		res := a.healthSvc.EnqueueAndTrySyncWorkout(ctx, report)
+		st := a.healthSvc.Status()
+		if a.coachBus != nil {
+			toast := "HEALTH SYNCED"
+			if res.Queued && !res.Synced {
+				toast = fmt.Sprintf("HEALTH QUEUED (%d)", st.PendingOutboxCount)
+			}
+			a.coachBus.Publish(coach.CoachEvent{
+				Kind:      coach.EventHealthSync,
+				SessionID: report.SessionID,
+				Text:      res.Message,
+				Toast:     toast,
+				Meta: map[string]any{
+					"synced":               res.Synced,
+					"queued":               res.Queued,
+					"pending_outbox_count": st.PendingOutboxCount,
+					"network_state":        st.NetworkState,
+				},
+			})
+		}
+	}()
+}
+
+// TruncateASCIIToast strips non-ASCII runes and bounds a string for zero-alloc LCD HUD toast display.
+func TruncateASCIIToast(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r >= 0x20 && r <= 0x7E {
+			b.WriteRune(r)
+			if b.Len() >= 36 {
+				break
+			}
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "COACH CUE"
+	}
+	return out
 }

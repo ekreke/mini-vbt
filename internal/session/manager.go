@@ -111,6 +111,20 @@ func WithReporter(rep *Reporter) ManagerOption {
 	}
 }
 
+// WithOnSetStopped registers a post-commit hook called after a set is persisted and closed.
+func WithOnSetStopped(fn func(sessionID string, summary model.SetSummary)) ManagerOption {
+	return func(m *Manager) {
+		m.onSetStopped = fn
+	}
+}
+
+// WithOnSessionEnded registers a post-commit hook called after a session is finalized and persisted.
+func WithOnSessionEnded(fn func(report *model.SessionReport)) ManagerOption {
+	return func(m *Manager) {
+		m.onSessionEnded = fn
+	}
+}
+
 // Manager orchestrates live VBT/ROM training sessions, VL% stop alerts, SQLite persistence,
 // inter-set recovery recommendations, and cross-period session reports.
 type Manager struct {
@@ -119,8 +133,10 @@ type Manager struct {
 	clk     clock.Clock
 	wallNow func() time.Time
 
-	advisor  *RecoveryAdvisor
-	reporter *Reporter
+	advisor        *RecoveryAdvisor
+	reporter       *Reporter
+	onSetStopped   func(sessionID string, summary model.SetSummary)
+	onSessionEnded func(report *model.SessionReport)
 
 	state            sessionState
 	sessionID        string
@@ -724,7 +740,12 @@ func (m *Manager) StopSetForTarget(ctx context.Context, expectedSessionID string
 	m.mu.Lock()
 	m.applyCompletedSetLocked(summary, nowNS)
 	m.transitionLocked(stateSessionActive)
+	hook := m.onSetStopped
 	m.mu.Unlock()
+
+	if hook != nil {
+		hook(sessionID, summary)
+	}
 
 	return &summary, nil
 }
@@ -910,7 +931,12 @@ func (m *Manager) EndSessionForTarget(ctx context.Context, expectedSessionID str
 
 	m.mu.Lock()
 	m.resetSessionStateLocked()
+	hook := m.onSessionEnded
 	m.mu.Unlock()
+
+	if hook != nil {
+		hook(report)
+	}
 	return report, nil
 }
 
