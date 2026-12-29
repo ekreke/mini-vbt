@@ -24,6 +24,7 @@ import (
 	"github.com/ekreke/mini-vbt/internal/server"
 	"github.com/ekreke/mini-vbt/internal/session"
 	"github.com/ekreke/mini-vbt/internal/storage"
+	"github.com/ekreke/mini-vbt/internal/ui"
 	"github.com/ekreke/mini-vbt/internal/vision"
 	"github.com/ekreke/mini-vbt/internal/vision/markerless"
 	"github.com/ekreke/mini-vbt/web"
@@ -77,6 +78,8 @@ type App struct {
 	httpBaseCancel context.CancelFunc
 	wg             sync.WaitGroup
 	errCh          chan error
+	exitCh         chan struct{}
+	lcdCtrl        *LCDController
 }
 
 // LoadConfig reads a YAML (or JSON) AppConfig file overlaid onto DefaultAppConfig and validates it.
@@ -190,6 +193,7 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		poseParser: vision.NewPoseParser(vision.DefaultPoseParserConfig()),
 		romEngine:  kinematics.NewROMEngine(kinematics.DefaultROMEngineConfig()),
 		errCh:      make(chan error, 2),
+		exitCh:     make(chan struct{}, 1),
 	}
 	app.lockHeld.Store(lockHeld)
 
@@ -291,6 +295,28 @@ func NewApp(ctx context.Context, cfg model.AppConfig, version string) (*App, err
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+	}
+
+	if cfg.EnableLCD && cfg.HALMode == model.HALModeAX620E {
+		disp, dispErr := hal.NewAX620EDisplay(hal.DisplayConfig{
+			Width:  640,
+			Height: 480,
+			FPS:    60,
+			Flip:   true,
+			Mirror: false,
+			Rotate: 90,
+		})
+		if dispErr != nil {
+			cleanupApp()
+			return nil, fmt.Errorf("assemble: init ax620e display: %w", dispErr)
+		}
+		input := hal.NewLinuxInputReader(hal.InputConfig{
+			ScreenWidth:  640,
+			ScreenHeight: 480,
+			RawMaxX:      480,
+			RawMaxY:      640,
+		})
+		app.lcdCtrl = NewLCDController(disp, input, mgr, DetectLocalDashboardURL(cfg.HTTPAddr), app.RequestExit)
 	}
 	return app, nil
 }
@@ -497,6 +523,18 @@ func (a *App) Start(ctx context.Context) error {
 		}
 	}
 
+	if a.lcdCtrl != nil {
+		a.lcdCtrl.SetDashboardURL(DetectLocalDashboardURL(a.httpAddr))
+		if err := a.lcdCtrl.Start(pipelineCtx); err != nil {
+			_ = grpcLis.Close()
+			_ = httpLis.Close()
+			pipelineCancel()
+			httpBaseCancel()
+			a.started = false
+			return fmt.Errorf("assemble: start lcd controller: %w", err)
+		}
+	}
+
 	a.wg.Add(3)
 	go func() {
 		defer a.wg.Done()
@@ -534,6 +572,7 @@ func (a *App) Run(ctx context.Context) error {
 	var runErr error
 	select {
 	case <-ctx.Done():
+	case <-a.exitCh:
 	case err := <-a.errCh:
 		runErr = err
 	}
@@ -606,6 +645,15 @@ func (a *App) Stop(ctx context.Context) error {
 		a.personProvider.Close()
 	}
 
+	a.runMu.Lock()
+	lcdCtrl := a.lcdCtrl
+	a.runMu.Unlock()
+	if lcdCtrl != nil {
+		if err := lcdCtrl.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
 	if a.bundle.Camera != nil {
 		if err := a.bundle.Camera.Close(); err != nil {
 			errs = append(errs, err)
@@ -648,14 +696,15 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 		return
 	}
 
-	// In high-FPS (>60 FPS) live AX620E mode, decouple hardware frame acquisition onto a dedicated
-	// double-buffered capture goroutine so 120 FPS VI/IVPS capture and recording never stall on
-	// slower vision search ticks, while the vision loop always processes the freshest frame.
-	if a.cfg.HALMode == model.HALModeAX620E && a.cfg.CameraFPS > 60.0 {
+	// In live AX620E hardware mode, decouple hardware frame acquisition onto a dedicated
+	// double-buffered capture goroutine so 30/60/120 FPS VI/IVPS capture, LCD viewfinder
+	// playback, and recording never stall on periodic markerless global search ticks.
+	if a.cfg.HALMode == model.HALModeAX620E {
 		a.RunDecoupledHighFPSLoop(ctx, trackerMode)
 		return
 	}
 
+	lcdCtrl := a.LCDController()
 	var frame model.Frame
 	var ticker *time.Ticker
 	if a.cfg.HALMode == model.HALModeMock {
@@ -831,6 +880,21 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 				}
 			}
 
+			if lcdCtrl != nil && frame.Format == model.PixelFormatRGB24 {
+				var overlayBox ui.OverlayBox
+				if dec.RealtimeBox != nil {
+					overlayBox = ui.OverlayBox{
+						X1:     dec.RealtimeBox.X1,
+						Y1:     dec.RealtimeBox.Y1,
+						X2:     dec.RealtimeBox.X2,
+						Y2:     dec.RealtimeBox.Y2,
+						Valid:  true,
+						Locked: dec.State == markerless.StateLocked,
+					}
+				}
+				lcdCtrl.UpdateFrame(frame.Width, frame.Height, frame.Data, overlayBox, activeScale.Valid, activeScale.PixelsPerMeter, fps)
+			}
+
 			a.hub.Publish(a.mgr.LiveStatus())
 			continue
 		}
@@ -875,6 +939,22 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 			}
 		}
 
+		if lcdCtrl != nil && frame.Format == model.PixelFormatRGB24 {
+			var overlayBox ui.OverlayBox
+			if len(boxes) > 0 {
+				b := boxes[0]
+				overlayBox = ui.OverlayBox{
+					X1:     b.X1,
+					Y1:     b.Y1,
+					X2:     b.X2,
+					Y2:     b.Y2,
+					Valid:  true,
+					Locked: sample.Valid,
+				}
+			}
+			lcdCtrl.UpdateFrame(frame.Width, frame.Height, frame.Data, overlayBox, scale.Valid, scale.PixelsPerMeter, fps)
+		}
+
 		a.hub.Publish(a.mgr.LiveStatus())
 	}
 }
@@ -883,6 +963,7 @@ func (a *App) RunPipelineLoop(ctx context.Context) {
 // (e.g. 120 FPS on OS04D10 360p120) using a reusable double-buffer slot so vision search ticks never
 // stall camera capture or recording, while the vision loop always processes the freshest frame.
 func (a *App) RunDecoupledHighFPSLoop(ctx context.Context, trackerMode model.TrackerMode) {
+	lcdCtrl := a.LCDController()
 	var (
 		slotMu   sync.Mutex
 		slotData []byte
@@ -924,13 +1005,24 @@ func (a *App) RunDecoupledHighFPSLoop(ctx context.Context, trackerMode model.Tra
 			}
 
 			winFrames++
-			if elapsed := time.Since(winStart); elapsed >= 500*time.Millisecond {
-				fps := float64(winFrames) / elapsed.Seconds()
+			if elapsed := time.Since(winStart); elapsed >= time.Second {
+				instFPS := float64(winFrames) / elapsed.Seconds()
 				a.stateMu.Lock()
-				a.currentFPS = fps
+				if a.currentFPS > 0 {
+					a.currentFPS = 0.5*a.currentFPS + 0.5*instFPS
+				} else {
+					a.currentFPS = instFPS
+				}
 				a.stateMu.Unlock()
 				winStart = time.Now()
 				winFrames = 0
+			}
+
+			if lcdCtrl != nil && capFrame.Format == model.PixelFormatRGB24 {
+				a.stateMu.RLock()
+				curFPS := a.currentFPS
+				a.stateMu.RUnlock()
+				lcdCtrl.UpdatePreviewFrame(capFrame.Width, capFrame.Height, capFrame.Data, curFPS)
 			}
 
 			slotMu.Lock()
@@ -1100,6 +1192,21 @@ func (a *App) RunDecoupledHighFPSLoop(ctx context.Context, trackerMode model.Tra
 				}
 			}
 
+			if lcdCtrl != nil && workFrame.Format == model.PixelFormatRGB24 {
+				var overlayBox ui.OverlayBox
+				if dec.RealtimeBox != nil {
+					overlayBox = ui.OverlayBox{
+						X1:     dec.RealtimeBox.X1,
+						Y1:     dec.RealtimeBox.Y1,
+						X2:     dec.RealtimeBox.X2,
+						Y2:     dec.RealtimeBox.Y2,
+						Valid:  true,
+						Locked: dec.State == markerless.StateLocked,
+					}
+				}
+				lcdCtrl.UpdateOverlay(overlayBox, activeScale.Valid, activeScale.PixelsPerMeter)
+			}
+
 			a.hub.Publish(a.mgr.LiveStatus())
 			continue
 		}
@@ -1141,6 +1248,22 @@ func (a *App) RunDecoupledHighFPSLoop(ctx context.Context, trackerMode model.Tra
 					_ = a.mgr.ProcessFrameROM(ctx, epoch, romRes)
 				}
 			}
+		}
+
+		if lcdCtrl != nil && workFrame.Format == model.PixelFormatRGB24 {
+			var overlayBox ui.OverlayBox
+			if len(boxes) > 0 {
+				b := boxes[0]
+				overlayBox = ui.OverlayBox{
+					X1:     b.X1,
+					Y1:     b.Y1,
+					X2:     b.X2,
+					Y2:     b.Y2,
+					Valid:  true,
+					Locked: sample.Valid,
+				}
+			}
+			lcdCtrl.UpdateOverlay(overlayBox, scale.Valid, scale.PixelsPerMeter)
 		}
 
 		a.hub.Publish(a.mgr.LiveStatus())
@@ -1362,6 +1485,42 @@ func (a *App) TelemetryHub() *server.TelemetryHub {
 // FatalErr returns a channel signaled if the gRPC or HTTP server exits unexpectedly.
 func (a *App) FatalErr() <-chan error {
 	return a.errCh
+}
+
+// SetLCDPeripherals injects custom Display and InputReader implementations (primarily for tests)
+// and wires them into an LCDController before Start is called.
+func (a *App) SetLCDPeripherals(disp hal.Display, input hal.InputReader) {
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+	if disp == nil {
+		a.lcdCtrl = nil
+		return
+	}
+	addr := a.httpAddr
+	if addr == "" {
+		addr = a.cfg.HTTPAddr
+	}
+	a.lcdCtrl = NewLCDController(disp, input, a.mgr, DetectLocalDashboardURL(addr), a.RequestExit)
+}
+
+// LCDController returns the configured on-device LCDController, or nil when LCD mode is disabled.
+func (a *App) LCDController() *LCDController {
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+	return a.lcdCtrl
+}
+
+// RequestExit triggers a clean, non-blocking shutdown signal for App.Run and CLI runners.
+func (a *App) RequestExit() {
+	select {
+	case a.exitCh <- struct{}{}:
+	default:
+	}
+}
+
+// ExitSignal returns a channel signaled when on-device LCD or hardware key exit is requested.
+func (a *App) ExitSignal() <-chan struct{} {
+	return a.exitCh
 }
 
 // StartRecording starts raw frame recording into dir when the active camera supports recording.

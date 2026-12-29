@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/ekreke/mini-vbt/internal/hal"
 	"github.com/ekreke/mini-vbt/internal/model"
 	"github.com/ekreke/mini-vbt/internal/server"
+	"github.com/ekreke/mini-vbt/internal/ui"
 	"github.com/ekreke/mini-vbt/internal/vision"
 	"github.com/ekreke/mini-vbt/internal/vision/markerless"
 )
@@ -1038,4 +1040,286 @@ func TestApp_BuildHALBundleAX620EAndRecordingHelpers(t *testing.T) {
 	_ = app.RecorderStats()
 	_, _ = app.StopRecording()
 	_ = app.StartRecording(filepath.Join(t.TempDir(), "rec"))
+}
+
+type mockLCDDisplay struct {
+	mu           sync.Mutex
+	opened       bool
+	closed       bool
+	frameCount   int
+	invalidCount int
+	lastW        int
+	lastH        int
+	lastBytes    int
+	firstFrame   chan struct{}
+	firstOnce    sync.Once
+}
+
+func newMockLCDDisplay() *mockLCDDisplay {
+	return &mockLCDDisplay{
+		firstFrame: make(chan struct{}),
+	}
+}
+
+func (d *mockLCDDisplay) Open(_ context.Context) error {
+	d.mu.Lock()
+	d.opened = true
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *mockLCDDisplay) ShowRGB24(width, height int, rgb []byte) error {
+	d.mu.Lock()
+	d.frameCount++
+	d.lastW = width
+	d.lastH = height
+	d.lastBytes = len(rgb)
+	if width != ui.DefaultHUDWidth || height != ui.DefaultHUDHeight || len(rgb) != ui.DefaultHUDWidth*ui.DefaultHUDHeight*3 {
+		d.invalidCount++
+	}
+	d.mu.Unlock()
+	d.firstOnce.Do(func() { close(d.firstFrame) })
+	return nil
+}
+
+func (d *mockLCDDisplay) Info() hal.DisplayInfo {
+	return hal.DisplayInfo{
+		Name:   "mock-lcd-640x480",
+		Width:  ui.DefaultHUDWidth,
+		Height: ui.DefaultHUDHeight,
+		Format: model.PixelFormatRGB24,
+	}
+}
+
+func (d *mockLCDDisplay) Close() error {
+	d.mu.Lock()
+	d.closed = true
+	d.mu.Unlock()
+	return nil
+}
+
+type mockLCDInput struct {
+	mu        sync.Mutex
+	opened    bool
+	closed    bool
+	ch        chan hal.InputEvent
+	closeOnce sync.Once
+}
+
+func newMockLCDInput() *mockLCDInput {
+	return &mockLCDInput{
+		ch: make(chan hal.InputEvent, 32),
+	}
+}
+
+func (in *mockLCDInput) Open(_ context.Context) error {
+	in.mu.Lock()
+	in.opened = true
+	in.mu.Unlock()
+	return nil
+}
+
+func (in *mockLCDInput) Events() <-chan hal.InputEvent {
+	return in.ch
+}
+
+func (in *mockLCDInput) Close() error {
+	in.mu.Lock()
+	in.closed = true
+	in.mu.Unlock()
+	in.closeOnce.Do(func() { close(in.ch) })
+	return nil
+}
+
+func TestLCDController_TouchButtonsAndExit(t *testing.T) {
+	// Verify LAN Wi-Fi address ranking prefers 10.66.* / 192.168.* / 172.16.* over USB 10.43.*.
+	if ScoreIPv4Address(net.ParseIP("10.66.1.25")) >= ScoreIPv4Address(net.ParseIP("10.43.0.1")) {
+		t.Fatalf("expected Wi-Fi 10.66.x.x to rank ahead of USB 10.43.x.x")
+	}
+	if ScoreIPv4Address(net.ParseIP("192.168.1.50")) >= ScoreIPv4Address(net.ParseIP("10.43.0.1")) {
+		t.Fatalf("expected LAN 192.168.x.x to rank ahead of USB 10.43.x.x")
+	}
+	if u := DetectLocalDashboardURL(":8080"); !strings.HasPrefix(u, "http://") || !strings.HasSuffix(u, ":8080/") {
+		t.Fatalf("unexpected dashboard URL: %q", u)
+	}
+
+	waitCond := func(t *testing.T, desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	tapButton := func(in *mockLCDInput, r *ui.HUDRenderer, id ui.ButtonID) {
+		rect := r.ButtonRect(id)
+		in.ch <- hal.InputEvent{
+			Kind:        hal.InputEventTouchDown,
+			X:           rect.X + rect.W/2,
+			Y:           rect.Y + rect.H/2,
+			TimestampNS: time.Now().UnixNano(),
+		}
+	}
+
+	// Part 1: Verify RGB24 rendering, debounce, touch buttons (StartStop, Exercise, QR), and ButtonExit clean shutdown.
+	ctx := context.Background()
+	cfg := model.DefaultAppConfig()
+	cfg.HALMode = model.HALModeMock
+	cfg.CameraFPS = 30
+	cfg.GRPCAddr = "127.0.0.1:0"
+	cfg.HTTPAddr = "127.0.0.1:0"
+	cfg.SQLitePath = ":memory:"
+
+	app, err := NewApp(ctx, cfg, "v0.6.0-lcd-test")
+	if err != nil {
+		t.Fatalf("NewApp failed: %v", err)
+	}
+
+	disp := newMockLCDDisplay()
+	input := newMockLCDInput()
+	app.SetLCDPeripherals(disp, input)
+	ctrl := app.LCDController()
+	if ctrl == nil {
+		t.Fatalf("expected non-nil LCDController after SetLCDPeripherals")
+	}
+
+	runCtx, cancelRun := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- app.Run(runCtx)
+	}()
+
+	select {
+	case <-disp.firstFrame:
+	case <-time.After(3 * time.Second):
+		cancelRun()
+		t.Fatalf("timed out waiting for first rendered 640x480 RGB24 frame")
+	}
+
+	disp.mu.Lock()
+	if !disp.opened || disp.frameCount == 0 || disp.invalidCount != 0 || disp.lastW != 640 || disp.lastH != 480 || disp.lastBytes != 640*480*3 {
+		t.Fatalf("unexpected display render stats: opened=%v frames=%d invalid=%d last=%dx%d (%d bytes)",
+			disp.opened, disp.frameCount, disp.invalidCount, disp.lastW, disp.lastH, disp.lastBytes)
+	}
+	disp.mu.Unlock()
+
+	renderer := ctrl.Renderer()
+
+	// Verify default 250ms touch debounce suppresses immediate double-tap on QR button.
+	tapButton(input, renderer, ui.ButtonQR)
+	tapButton(input, renderer, ui.ButtonQR)
+	waitCond(t, "QR toggled on once despite rapid double-tap", func() bool {
+		return ctrl.ShowQR()
+	})
+	time.Sleep(40 * time.Millisecond)
+	if !ctrl.ShowQR() {
+		t.Fatalf("expected default 250ms touch debounce to suppress second rapid QR tap")
+	}
+
+	// Disable debounce for rapid deterministic verification of all remaining button flows.
+	ctrl.SetTouchDebounce(0)
+
+	// Toggle QR back off.
+	tapButton(input, renderer, ui.ButtonQR)
+	waitCond(t, "QR toggled off", func() bool {
+		return !ctrl.ShowQR()
+	})
+
+	// Cycle Exercise: squat -> deadlift -> bench_press -> overhead_press -> squat.
+	expectedOrder := []model.ExerciseType{
+		model.ExerciseDeadlift,
+		model.ExerciseBenchPress,
+		model.ExerciseOverheadPress,
+		model.ExerciseSquat,
+	}
+	for _, wantEx := range expectedOrder {
+		tapButton(input, renderer, ui.ButtonExercise)
+		waitCond(t, "exercise cycled to "+string(wantEx), func() bool {
+			return app.SessionManager().Config().Exercise == wantEx
+		})
+	}
+
+	// Touch ButtonStartStop to start a set, then touch again to stop it.
+	tapButton(input, renderer, ui.ButtonStartStop)
+	waitCond(t, "set started via ButtonStartStop", func() bool {
+		return app.SessionManager().LiveStatus().SetActive
+	})
+	tapButton(input, renderer, ui.ButtonStartStop)
+	waitCond(t, "set stopped via ButtonStartStop", func() bool {
+		return !app.SessionManager().LiveStatus().SetActive
+	})
+
+	// Touch ButtonExit and confirm App.Run exits cleanly with nil error.
+	tapButton(input, renderer, ui.ButtonExit)
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("expected clean nil exit from App.Run on ButtonExit, got: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		cancelRun()
+		t.Fatalf("timed out waiting for App.Run to exit after ButtonExit")
+	}
+
+	disp.mu.Lock()
+	dispClosed := disp.closed
+	disp.mu.Unlock()
+	input.mu.Lock()
+	inputClosed := input.closed
+	input.mu.Unlock()
+	if !dispClosed || !inputClosed {
+		t.Fatalf("expected display and input to close cleanly on exit: dispClosed=%v inputClosed=%v", dispClosed, inputClosed)
+	}
+
+	// Part 2: Verify hardware side key InputEventKeyExit triggers App.RequestExit and clean App.Run exit.
+	app2, err := NewApp(ctx, cfg, "v0.6.0-lcd-key-test")
+	if err != nil {
+		t.Fatalf("NewApp (key exit) failed: %v", err)
+	}
+	disp2 := newMockLCDDisplay()
+	input2 := newMockLCDInput()
+	app2.SetLCDPeripherals(disp2, input2)
+
+	runCtx2, cancelRun2 := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelRun2()
+	runDone2 := make(chan error, 1)
+	go func() {
+		runDone2 <- app2.Run(runCtx2)
+	}()
+
+	select {
+	case <-disp2.firstFrame:
+	case <-time.After(3 * time.Second):
+		cancelRun2()
+		t.Fatalf("timed out waiting for first rendered frame on app2")
+	}
+
+	input2.ch <- hal.InputEvent{
+		Kind:        hal.InputEventKeyExit,
+		TimestampNS: time.Now().UnixNano(),
+	}
+	select {
+	case err := <-runDone2:
+		if err != nil {
+			t.Fatalf("expected clean nil exit from App.Run on InputEventKeyExit, got: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		cancelRun2()
+		t.Fatalf("timed out waiting for App.Run to exit after InputEventKeyExit")
+	}
+
+	disp2.mu.Lock()
+	disp2Closed := disp2.closed
+	disp2.mu.Unlock()
+	input2.mu.Lock()
+	input2Closed := input2.closed
+	input2.mu.Unlock()
+	if !disp2Closed || !input2Closed {
+		t.Fatalf("expected app2 display and input to close cleanly on key exit: dispClosed=%v inputClosed=%v", disp2Closed, input2Closed)
+	}
 }

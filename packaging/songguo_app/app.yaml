@@ -1,0 +1,12 @@
+id: mini_vbt
+name: Mini VBT
+name[zh]: Mini VBT
+version: 1.0.0
+icon: icon.png
+author: ekreke
+desc: Markerless barbell velocity & ROM tracker powered by AX620E
+desc[zh]: 无标记杠铃测速与动作评估（VBT + ROM）
+files:
+  - app.yaml
+  - icon.png
+  - mini_vbt

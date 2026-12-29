@@ -121,6 +121,73 @@ type RecorderStats struct {
 	BytesWritten  int64
 }
 
+// DisplayInfo describes the active on-device LCD output surface.
+type DisplayInfo struct {
+	Name   string
+	Width  int
+	Height int
+	Format model.PixelFormat
+}
+
+// Display abstracts local LCD output (e.g. Songguo / MaixCAM2 VO 640x480 landscape panel).
+type Display interface {
+	// Open initializes the local display output channel.
+	Open(ctx context.Context) error
+	// ShowRGB24 pushes one RGB24 frame (width*height*3 bytes) to the LCD panel.
+	ShowRGB24(width, height int, rgb []byte) error
+	// Info returns nominal display geometry and pixel format.
+	Info() DisplayInfo
+	// Close releases display hardware resources cleanly so the system launcher can reclaim VO.
+	Close() error
+}
+
+// InputEventKind distinguishes capacitive touch taps from hardware key presses.
+type InputEventKind int
+
+const (
+	InputEventTouchDown InputEventKind = iota + 1
+	InputEventTouchUp
+	InputEventKeyExit
+)
+
+// InputEvent represents a normalized landscape-screen touch or hardware button event.
+type InputEvent struct {
+	Kind        InputEventKind
+	X           int
+	Y           int
+	TimestampNS int64
+}
+
+// InputReader streams normalized touch and hardware button events on the device.
+type InputReader interface {
+	// Open starts listening to the underlying input devices.
+	Open(ctx context.Context) error
+	// Events returns a read-only channel of normalized input events (closed when Open context ends or Close is called).
+	Events() <-chan InputEvent
+	// Close stops listening and releases input device descriptors.
+	Close() error
+}
+
+// DisplayConfig configures the on-device AX620E VO LCD output channel.
+type DisplayConfig struct {
+	Width  int
+	Height int
+	FPS    int
+	Flip   bool
+	Mirror bool
+	Rotate int
+}
+
+// InputConfig configures Linux evdev touchscreen and hardware key inputs.
+type InputConfig struct {
+	TouchDevicePath string
+	KeyDevicePath   string
+	ScreenWidth     int
+	ScreenHeight    int
+	RawMaxX         int
+	RawMaxY         int
+}
+
 // Bundle groups the active HAL peripherals for dependency injection.
 type Bundle struct {
 	Camera Camera

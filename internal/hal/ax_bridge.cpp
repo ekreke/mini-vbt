@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,12 +19,31 @@
  * No external SDK headers, Python, or OpenCV dependencies are required on the build host.
  */
 
+/*
+ * Axera AX620E pixel format byte-order convention verified on Songguo / MaixCAM2:
+ * - AX_FORMAT_BGR888 (0xA5) has memory byte order [R, G, B] (standard RGB24).
+ * - AX_FORMAT_RGB888 (0xA1) has memory byte order [B, G, R].
+ */
 typedef enum {
-    AX_FORMAT_INVALID           = -1,
-    AX_FORMAT_YUV420_SEMIPLANAR = 0x3,
-    AX_FORMAT_RGB888            = 0xA1,
-    AX_FORMAT_BGR888            = 0xA5,
+    AX_FORMAT_INVALID              = -1,
+    AX_FORMAT_YUV420_SEMIPLANAR    = 0x03,
+    AX_FORMAT_YUV420_SEMIPLANAR_VU = 0x04,
+    AX_FORMAT_RGB888               = 0xA1,
+    AX_FORMAT_BGR888               = 0xA5,
+    AX_FORMAT_ARGB8888             = 0xC7,
 } AX_IMG_FORMAT_E;
+
+constexpr uint32_t AX_INVALID_POOLID = 0xFFFFFFFFU;
+
+typedef struct {
+    uint64_t MetaSize;          /* +0  (512) */
+    uint64_t BlkSize;           /* +8  (w * h * 3) */
+    uint32_t BlkCnt;            /* +16 (3) */
+    int32_t  IsMergeMode;       /* +20 (0) */
+    int32_t  CacheMode;         /* +24 (0 = NONCACHE) */
+    int8_t   PartitionName[32]; /* +28 ("anonymous") */
+    int8_t   PoolName[32];      /* +60 ("") */
+} AX_POOL_CONFIG_T;
 
 typedef enum {
     AX_ENGINE_VIRTUAL_NPU_DISABLE = 0,
@@ -95,6 +115,15 @@ typedef struct {
 
 /* Verify LP64 ABI struct sizes match Axera AX620E SDK v2.10.1s byte-for-byte. */
 static_assert(sizeof(AX_IMG_FORMAT_E) == 4, "AX_IMG_FORMAT_E must be 4 bytes");
+static_assert(sizeof(AX_POOL_CONFIG_T) == 96, "AX_POOL_CONFIG_T must be 96 bytes");
+static_assert(alignof(AX_POOL_CONFIG_T) == 8, "AX_POOL_CONFIG_T must be 8-byte aligned");
+static_assert(offsetof(AX_POOL_CONFIG_T, MetaSize) == 0, "AX_POOL_CONFIG_T.MetaSize offset");
+static_assert(offsetof(AX_POOL_CONFIG_T, BlkSize) == 8, "AX_POOL_CONFIG_T.BlkSize offset");
+static_assert(offsetof(AX_POOL_CONFIG_T, BlkCnt) == 16, "AX_POOL_CONFIG_T.BlkCnt offset");
+static_assert(offsetof(AX_POOL_CONFIG_T, IsMergeMode) == 20, "AX_POOL_CONFIG_T.IsMergeMode offset");
+static_assert(offsetof(AX_POOL_CONFIG_T, CacheMode) == 24, "AX_POOL_CONFIG_T.CacheMode offset");
+static_assert(offsetof(AX_POOL_CONFIG_T, PartitionName) == 28, "AX_POOL_CONFIG_T.PartitionName offset");
+static_assert(offsetof(AX_POOL_CONFIG_T, PoolName) == 60, "AX_POOL_CONFIG_T.PoolName offset");
 static_assert(sizeof(AX_ENGINE_NPU_MODE_T) == 4, "AX_ENGINE_NPU_MODE_T must be 4 bytes");
 static_assert(sizeof(AX_ENGINE_NPU_ATTR_T) == 36, "AX_ENGINE_NPU_ATTR_T must be 36 bytes");
 static_assert(sizeof(AX_ENGINE_IOMETA_EX_T) == 152, "AX_ENGINE_IOMETA_EX_T must be 152 bytes");
@@ -113,6 +142,8 @@ int32_t AX_SYS_MemAllocCached(uint64_t *phyaddr, void **pviraddr, uint32_t size,
 int32_t AX_SYS_MemFree(uint64_t phyaddr, void *pviraddr);
 int32_t AX_SYS_MflushCache(uint64_t phyaddr, void *pviraddr, uint32_t size);
 int32_t AX_SYS_MinvalidateCache(uint64_t phyaddr, void *pviraddr, uint32_t size);
+uint32_t AX_POOL_CreatePool(AX_POOL_CONFIG_T *pPoolConfig);
+int32_t AX_POOL_DestroyPool(uint32_t PoolId);
 
 int32_t AX_ENGINE_Init(AX_ENGINE_NPU_ATTR_T *pNpuAttr);
 int32_t AX_ENGINE_Deinit(void);
@@ -156,7 +187,45 @@ public:
     AX_IMG_FORMAT_E fmt; /* +28 */
     void *frame;         /* +32 */
     void *__param;       /* +40 */
+
+    Frame(int pool_id, int w, int h, void *data, int data_size, AX_IMG_FORMAT_E fmt);
     ~Frame();
+};
+
+struct ax_vo_channel_param_t {
+    int width;        /* +0x00 (640) */
+    int height;       /* +0x04 (480) */
+    int format_in;    /* +0x08 (0xA5 = AX_FORMAT_BGR888 -> [R,G,B]) */
+    int format_out;   /* +0x0c (0x04 = AX_FORMAT_YUV420_SEMIPLANAR_VU) */
+    int fps;          /* +0x10 (60) */
+    int depth;        /* +0x14 (0) */
+    int mirror;       /* +0x18 (0 from /boot/board disp_mirror=0) */
+    int vflip;        /* +0x1c (1 from /boot/board disp_flip=1) */
+    int fit;          /* +0x20 (0) */
+    int rotate;       /* +0x24 (90) */
+    int pool_num_in;  /* +0x28 (-1) */
+    int pool_num_out; /* +0x2c (-1) */
+};
+
+struct alignas(8) ax_vo_param_t {
+    uint8_t raw[1008];
+};
+
+class VO {
+public:
+    int __layer;
+    int __ch;
+    bool __is_inited;
+
+    VO();
+    ~VO();
+    maix::err::Err init(ax_vo_param_t *param);
+    maix::err::Err deinit();
+    int get_unused_channel(int layer);
+    maix::err::Err add_channel(int layer, int ch, ax_vo_channel_param_t *param);
+    maix::err::Err del_channel(int layer, int ch);
+    maix::err::Err del_channel_all();
+    maix::err::Err push(int layer, int ch, Frame *frame);
 };
 
 class VI {
@@ -197,6 +266,16 @@ static_assert(sizeof(maix::err::Err) == 4, "maix::err::Err must be 4 bytes");
 static_assert(sizeof(maix::middleware::maixcam2::SYS) == 2, "SYS must be 2 bytes");
 static_assert(sizeof(maix::middleware::maixcam2::VI) == 1, "VI must be 1 byte");
 static_assert(sizeof(maix::middleware::maixcam2::Frame) == 48, "Frame must be 48 bytes");
+static_assert(sizeof(maix::middleware::maixcam2::ax_vo_channel_param_t) == 48,
+              "ax_vo_channel_param_t must be 48 bytes");
+static_assert(alignof(maix::middleware::maixcam2::ax_vo_channel_param_t) == 4,
+              "ax_vo_channel_param_t must be 4-byte aligned");
+static_assert(sizeof(maix::middleware::maixcam2::ax_vo_param_t) == 1008,
+              "ax_vo_param_t must be 1008 bytes");
+static_assert(alignof(maix::middleware::maixcam2::ax_vo_param_t) == 8,
+              "ax_vo_param_t must be 8-byte aligned");
+static_assert(sizeof(maix::middleware::maixcam2::VO) == 12, "VO must be 12 bytes");
+static_assert(alignof(maix::middleware::maixcam2::VO) == 4, "VO must be 4-byte aligned");
 static_assert(sizeof(maix::middleware::maixcam2::ENGINE) == 8, "ENGINE must be 8 bytes");
 
 namespace {
@@ -698,6 +777,73 @@ void letterbox_nv12_to_rgb24(const uint8_t *nv12, int src_w, int src_h,
     }
 }
 
+inline void put_u16(uint8_t *buf, size_t off, uint16_t val) {
+    std::memcpy(buf + off, &val, sizeof(val));
+}
+
+inline void put_u32(uint8_t *buf, size_t off, uint32_t val) {
+    std::memcpy(buf + off, &val, sizeof(val));
+}
+
+inline void put_f32(uint8_t *buf, size_t off, float val) {
+    std::memcpy(buf + off, &val, sizeof(val));
+}
+
+/* Populates verified Songguo / MaixCAM2 st7701_lct024bsi20 DSI portrait panel VO parameters. */
+void fill_songguo_vo_param(maix::middleware::maixcam2::ax_vo_param_t *param) {
+    uint8_t *raw = param->raw;
+    std::memset(raw, 0, sizeof(param->raw));
+
+    /* vo_cfg */
+    put_u32(raw, 8, 1); /* u32VDevNr = 1 */
+
+    /* stVoDev[0] (+12) */
+    put_u32(raw, 16, 0);  /* u32VoDev = 0 */
+    put_u32(raw, 20, 0);  /* enMode = 0 */
+    put_u32(raw, 24, 4);  /* enVoIntfType = 4 (DSI) */
+    put_u32(raw, 28, 39); /* enIntfSync = 39 (OUTPUT_USER) */
+    put_u32(raw, 32, 0);  /* enVoOutfmt = 0 */
+    put_u32(raw, 36, 2);  /* u32SyncIndex = 2 */
+
+    /* stVoLayer[0] (+168) */
+    put_u32(raw, 180, 2);     /* bindVoDev[0] = 2 */
+    put_u32(raw, 184, 2);     /* bindVoDev[1] = 2 */
+    put_u32(raw, 188, 480);   /* stImageSize.u32Width = 480 (physical portrait panel) */
+    put_u32(raw, 192, 640);   /* stImageSize.u32Height = 640 */
+    put_u32(raw, 204, 3);     /* enPixFmt = 3 (AX_FORMAT_YUV420_SEMIPLANAR) */
+    put_u32(raw, 224, 1);     /* u32DispatchMode = 1 */
+    put_f32(raw, 260, 60.0f); /* f32FrmRate = 60.0f */
+    put_u32(raw, 272, 3);     /* enChnFrmFmt = 3 */
+    put_u32(raw, 448, 1);     /* u32ChnNr = 1 */
+
+    /* stVoLayer[1] (+480) */
+    put_u32(raw, 492, 2); /* bindVoDev[0] = 2 */
+    put_u32(raw, 496, 2); /* bindVoDev[1] = 2 */
+    put_u32(raw, 584, 3); /* enChnFrmFmt = 3 */
+
+    /* stGraphicLayer[0] (+792) */
+    put_u32(raw, 796, 1);    /* u32FbNum = 1 */
+    /* stFbConf[0] (+800) */
+    put_u32(raw, 800, 0);    /* u32Index = 0 */
+    put_u32(raw, 804, 480);  /* u32ResoW = 480 */
+    put_u32(raw, 808, 640);  /* u32ResoH = 640 */
+    put_u32(raw, 812, 0xC7); /* u32Fmt = 0xC7 (AX_FORMAT_ARGB8888) */
+
+    /* sync_info (+0x3c0 = 960) */
+    put_u16(raw, 968, 640);    /* u16Vact = 640 */
+    put_u16(raw, 970, 30);     /* u16Vbb = 30 */
+    put_u16(raw, 972, 30);     /* u16Vfb = 30 */
+    put_u16(raw, 974, 480);    /* u16Hact = 480 */
+    put_u16(raw, 976, 30);     /* u16Hbb = 30 */
+    put_u16(raw, 978, 30);     /* u16Hfb = 30 */
+    put_u16(raw, 988, 40);     /* u16Hpw = 40 */
+    put_u16(raw, 990, 11);     /* u16Vpw = 11 */
+    put_u32(raw, 992, 24750);  /* u32Pclk = 24750 */
+    put_u32(raw, 996, 1);      /* bIdv = 1 */
+    put_u32(raw, 1000, 0);     /* bIhs = 0 */
+    put_u32(raw, 1004, 1);     /* bIvs = 1 */
+}
+
 } // namespace
 
 struct vbt_cam {
@@ -724,6 +870,16 @@ struct vbt_npu {
     std::mutex mu;
 };
 
+struct vbt_vo {
+    maix::middleware::maixcam2::VO *vo = nullptr;
+    int layer = 0;
+    int ch = -1;
+    uint32_t pool_id = AX_INVALID_POOLID;
+    int width = 0;
+    int height = 0;
+    std::mutex mu;
+};
+
 extern "C" {
 
 vbt_cam_t *vbt_cam_open(int width, int height, int fps, int fmt, int flip, int mirror,
@@ -735,7 +891,8 @@ vbt_cam_t *vbt_cam_open(int width, int height, int fps, int fmt, int flip, int m
 
     AX_IMG_FORMAT_E ax_fmt = AX_FORMAT_INVALID;
     if (fmt == VBT_FMT_RGB24) {
-        ax_fmt = AX_FORMAT_RGB888;
+        /* AX_FORMAT_BGR888 (0xA5) produces [R, G, B] memory byte order on AX620E. */
+        ax_fmt = AX_FORMAT_BGR888;
     } else if (fmt == VBT_FMT_NV12) {
         ax_fmt = AX_FORMAT_YUV420_SEMIPLANAR;
     } else {
@@ -1255,6 +1412,187 @@ void vbt_npu_close(vbt_npu_t *npu) {
     }
     delete npu;
     engine_release();
+    sys_release();
+}
+
+vbt_vo_t *vbt_vo_open(int width, int height, int fps, int flip, int mirror, int rotate,
+                      char *err_buf, size_t err_cap) {
+    if (width <= 0 || height <= 0 || fps <= 0) {
+        set_err(err_buf, err_cap, "invalid VO display parameters %dx%d@%d", width, height, fps);
+        return nullptr;
+    }
+
+    if (!sys_acquire(err_buf, err_cap)) {
+        return nullptr;
+    }
+
+    auto *handle = new vbt_vo();
+    handle->layer = 0;
+    handle->width = width;
+    handle->height = height;
+    handle->vo = new maix::middleware::maixcam2::VO();
+
+    maix::middleware::maixcam2::ax_vo_param_t vo_param;
+    fill_songguo_vo_param(&vo_param);
+
+    maix::err::Err e = handle->vo->init(&vo_param);
+    if (e != maix::err::ERR_NONE) {
+        set_err(err_buf, err_cap, "VO::init failed: err=%d", static_cast<int>(e));
+        delete handle->vo;
+        delete handle;
+        sys_release();
+        return nullptr;
+    }
+
+    int ch = handle->vo->get_unused_channel(handle->layer);
+    if (ch < 0) {
+        set_err(err_buf, err_cap, "VO::get_unused_channel(layer=%d) failed: ch=%d", handle->layer, ch);
+        handle->vo->deinit();
+        delete handle->vo;
+        delete handle;
+        sys_release();
+        return nullptr;
+    }
+
+    maix::middleware::maixcam2::ax_vo_channel_param_t ch_param;
+    std::memset(&ch_param, 0, sizeof(ch_param));
+    ch_param.width = width;
+    ch_param.height = height;
+    /* AX_FORMAT_BGR888 (0xA5) interprets Go RGB24 [R, G, B] buffers with true color order. */
+    ch_param.format_in = static_cast<int>(AX_FORMAT_BGR888);
+    ch_param.format_out = static_cast<int>(AX_FORMAT_YUV420_SEMIPLANAR_VU);
+    ch_param.fps = fps;
+    ch_param.depth = 0;
+    ch_param.mirror = mirror != 0 ? 1 : 0;
+    ch_param.vflip = flip != 0 ? 1 : 0;
+    ch_param.fit = 0;
+    ch_param.rotate = rotate;
+    ch_param.pool_num_in = -1;
+    ch_param.pool_num_out = -1;
+
+    e = handle->vo->add_channel(handle->layer, ch, &ch_param);
+    if (e != maix::err::ERR_NONE) {
+        set_err(err_buf, err_cap, "VO::add_channel(layer=%d, ch=%d, %dx%d@%d) failed: err=%d",
+                handle->layer, ch, width, height, fps, static_cast<int>(e));
+        handle->vo->deinit();
+        delete handle->vo;
+        delete handle;
+        sys_release();
+        return nullptr;
+    }
+    handle->ch = ch;
+
+    AX_POOL_CONFIG_T pool_cfg;
+    std::memset(&pool_cfg, 0, sizeof(pool_cfg));
+    pool_cfg.MetaSize = 512;
+    pool_cfg.BlkSize = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 3ULL;
+    pool_cfg.BlkCnt = 3;
+    pool_cfg.IsMergeMode = 0;
+    pool_cfg.CacheMode = 0;
+    std::strncpy(reinterpret_cast<char *>(pool_cfg.PartitionName), "anonymous",
+                 sizeof(pool_cfg.PartitionName) - 1);
+
+    uint32_t pool_id = AX_POOL_CreatePool(&pool_cfg);
+    if (pool_id == AX_INVALID_POOLID) {
+        set_err(err_buf, err_cap, "AX_POOL_CreatePool(%dx%d RGB24) failed", width, height);
+        handle->vo->del_channel(handle->layer, handle->ch);
+        handle->vo->deinit();
+        delete handle->vo;
+        delete handle;
+        sys_release();
+        return nullptr;
+    }
+    handle->pool_id = pool_id;
+
+    /* Enable Songguo / MaixCAM2 LCD backlight (PWM3 on pwmchip0, 10kHz, 70% duty). */
+    auto write_sysfs = [](const char *path, const char *val) {
+        std::ofstream ofs(path);
+        if (ofs.is_open()) {
+            ofs << val;
+        }
+    };
+    write_sysfs("/sys/class/pwm/pwmchip0/export", "3");
+    write_sysfs("/sys/class/pwm/pwmchip0/pwm3/enable", "0");
+    write_sysfs("/sys/class/pwm/pwmchip0/pwm3/duty_cycle", "0");
+    write_sysfs("/sys/class/pwm/pwmchip0/pwm3/period", "100000");
+    write_sysfs("/sys/class/pwm/pwmchip0/pwm3/duty_cycle", "70000");
+    write_sysfs("/sys/class/pwm/pwmchip0/pwm3/enable", "1");
+
+    return handle;
+}
+
+int vbt_vo_push_rgb24(vbt_vo_t *vo, const uint8_t *rgb, size_t len,
+                      char *err_buf, size_t err_cap) {
+    if (vo == nullptr || rgb == nullptr) {
+        set_err(err_buf, err_cap, "invalid arguments to vbt_vo_push_rgb24");
+        return VBT_ERR_INVALID;
+    }
+
+    std::lock_guard<std::mutex> lock(vo->mu);
+    if (vo->vo == nullptr || vo->ch < 0 || vo->pool_id == AX_INVALID_POOLID) {
+        set_err(err_buf, err_cap, "VO display is closed");
+        return VBT_ERR_INVALID;
+    }
+    const size_t expected = static_cast<size_t>(vo->width) * static_cast<size_t>(vo->height) * 3;
+    if (len != expected) {
+        set_err(err_buf, err_cap, "VO RGB24 buffer size mismatch: got=%zu want=%zu", len, expected);
+        return VBT_ERR_INVALID;
+    }
+
+    try {
+        maix::middleware::maixcam2::Frame frame(
+            static_cast<int>(vo->pool_id),
+            vo->width,
+            vo->height,
+            const_cast<uint8_t *>(rgb),
+            static_cast<int>(len),
+            AX_FORMAT_BGR888);
+        maix::err::Err e = vo->vo->push(vo->layer, vo->ch, &frame);
+        if (e != maix::err::ERR_NONE) {
+            set_err(err_buf, err_cap, "VO::push(layer=%d, ch=%d) failed: err=%d",
+                    vo->layer, vo->ch, static_cast<int>(e));
+            return VBT_ERR_GENERAL;
+        }
+    } catch (...) {
+        /* Transient pool exhaustion when all 3 blocks are in flight: drop frame cleanly. */
+        set_err(err_buf, err_cap, "VO pool busy; dropping frame");
+        return VBT_ERR_TIMEOUT;
+    }
+    return VBT_OK;
+}
+
+void vbt_vo_close(vbt_vo_t *vo) {
+    if (vo == nullptr) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(vo->mu);
+        if (vo->vo != nullptr) {
+            if (vo->ch >= 0) {
+                vo->vo->del_channel(vo->layer, vo->ch);
+                vo->ch = -1;
+            }
+            vo->vo->deinit();
+            delete vo->vo;
+            vo->vo = nullptr;
+        }
+        if (vo->pool_id != AX_INVALID_POOLID) {
+            AX_POOL_DestroyPool(vo->pool_id);
+            vo->pool_id = AX_INVALID_POOLID;
+        }
+    }
+    delete vo;
+
+    /* Release PWM3 backlight cleanly so the system launcher can reclaim it on exit. */
+    auto write_sysfs = [](const char *path, const char *val) {
+        std::ofstream ofs(path);
+        if (ofs.is_open()) {
+            ofs << val;
+        }
+    };
+    write_sysfs("/sys/class/pwm/pwmchip0/pwm3/enable", "0");
+    write_sysfs("/sys/class/pwm/pwmchip0/unexport", "3");
+
     sys_release();
 }
 

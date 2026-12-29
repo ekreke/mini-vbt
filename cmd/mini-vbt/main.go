@@ -19,10 +19,10 @@ func main() {
 	// Keep Go heap RSS well within the 45 MB embedded budget on Songguo (512 MB RAM)
 	// unless overridden explicitly by environment variables.
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(25)
+		debug.SetGCPercent(35)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(12 << 20)
+		debug.SetMemoryLimit(15 << 20)
 	}
 
 	var (
@@ -39,6 +39,7 @@ func main() {
 		recordDir     = flag.String("record-dir", "", "Override raw frame recording output directory")
 		replayDir     = flag.String("replay-dir", "", "Override offline replay directory")
 		replayAnn     = flag.String("replay-annotations", "", "Override replay JSONL annotations path")
+		enableLCD     = flag.Bool("lcd", false, "Enable on-device 640x480 LCD HUD and touch/key controls")
 		grpcAddr      = flag.String("grpc-addr", "", "Override gRPC listen address (e.g. :50051)")
 		httpAddr      = flag.String("http-addr", "", "Override HTTP gateway/harness/web listen address (e.g. :8080)")
 		sqlitePath    = flag.String("sqlite-path", "", "Override SQLite database path")
@@ -92,6 +93,9 @@ func main() {
 	if setFlags["replay-annotations"] {
 		cfg.ReplayAnnotationsPath = *replayAnn
 	}
+	if setFlags["lcd"] {
+		cfg.EnableLCD = *enableLCD
+	}
 	if setFlags["grpc-addr"] {
 		cfg.GRPCAddr = *grpcAddr
 	}
@@ -132,6 +136,8 @@ func main() {
 	select {
 	case <-sigCtx.Done():
 		log.Printf("shutdown signal received; draining servers and releasing resources...")
+	case <-app.ExitSignal():
+		log.Printf("on-device exit requested; draining servers and releasing resources...")
 	case err := <-app.FatalErr():
 		fatalErr = err
 		log.Printf("server exited unexpectedly: %v; shutting down...", err)

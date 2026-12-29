@@ -212,6 +212,7 @@ type AppConfig struct {
 	EnableAsyncPose         bool        `json:"enable_async_pose,omitempty" yaml:"enable_async_pose,omitempty"`
 	RecordDir               string      `json:"record_dir,omitempty" yaml:"record_dir,omitempty"`
 	RecordIncludePTS        bool        `json:"record_include_pts,omitempty" yaml:"record_include_pts,omitempty"`
+	EnableLCD               bool        `json:"enable_lcd,omitempty" yaml:"enable_lcd,omitempty"`
 	ReplayDir               string      `json:"replay_dir" yaml:"replay_dir"`
 	ReplayAnnotationsPath   string      `json:"replay_annotations_path,omitempty" yaml:"replay_annotations_path,omitempty"`
 	GRPCAddr                string      `json:"grpc_addr" yaml:"grpc_addr"`

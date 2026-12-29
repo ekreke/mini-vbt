@@ -21,6 +21,7 @@ extern "C" {
 
 typedef struct vbt_cam vbt_cam_t;
 typedef struct vbt_npu vbt_npu_t;
+typedef struct vbt_vo vbt_vo_t;
 
 /* Camera acquisition API backed by MaixCAM2 middleware VI/IVPS. */
 vbt_cam_t *vbt_cam_open(int width, int height, int fps, int fmt, int flip, int mirror,
@@ -48,6 +49,13 @@ int vbt_npu_run_pose_zerocopy(vbt_npu_t *npu, const uint8_t *frame_data,
                               float *out_pad_x, float *out_pad_y,
                               char *err_buf, size_t err_cap);
 void vbt_npu_close(vbt_npu_t *npu);
+
+/* Display output API backed by MaixCAM2 middleware VO and AX_POOL. */
+vbt_vo_t *vbt_vo_open(int width, int height, int fps, int flip, int mirror, int rotate,
+                      char *err_buf, size_t err_cap);
+int vbt_vo_push_rgb24(vbt_vo_t *vo, const uint8_t *rgb, size_t len,
+                      char *err_buf, size_t err_cap);
+void vbt_vo_close(vbt_vo_t *vo);
 
 #ifdef __cplusplus
 }

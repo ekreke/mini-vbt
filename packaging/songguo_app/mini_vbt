@@ -1,0 +1,18 @@
+#!/bin/sh
+# Songguo home screen launcher entry for Mini VBT (zero-Python single Go+CGo binary).
+set -e
+APP_DIR="/root/mini-vbt"
+BIN="${APP_DIR}/mini-vbt"
+CFG="${APP_DIR}/config.yaml"
+
+if [ ! -x "${BIN}" ]; then
+  echo "mini_vbt: binary not found at ${BIN}" >&2
+  exit 1
+fi
+
+cd "${APP_DIR}"
+if [ -f "${CFG}" ]; then
+  exec "${BIN}" -config "${CFG}" -lcd
+else
+  exec "${BIN}" -hal-mode ax620e -tracker-mode markerless -camera-width 640 -camera-height 480 -camera-fps 30 -lcd
+fi
